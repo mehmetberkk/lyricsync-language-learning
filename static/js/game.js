@@ -1,0 +1,1054 @@
+/**
+ * LyricsTraining Game Engine:
+ * - Modes: Write (letter-by-letter), Choice (4 options, keys 1-4), Karaoke (synced sing-along)
+ * - Difficulties: Beginner (10%), Intermediate (25%), Advanced (50%), Expert (100%)
+ * - Styles: Relaxed (auto-pause at line end, auto-resume on completion) & Arcade (draining life bar + Game Over)
+ * - Shortcuts: Backspace (Repeat Line), Tab / ArrowRight (Skip Word), Ctrl+S (Capture active word)
+ */
+
+import {
+  apiFetch,
+  cleanWord,
+  clearStatus,
+  escapeHtml,
+  findLineIndex,
+  formatTime,
+  normalize,
+  showStatus,
+  showToast,
+} from "./api.js";
+
+const DIFF_MULT = { beginner: 1.0, intermediate: 1.5, advanced: 2.2, expert: 3.5 };
+
+export class GameEngine {
+  constructor({ player, popover, getSettings, onProfileUpdate, onDeckChanged, onOpenInStudio }) {
+    this.player = player;
+    this.popover = popover;
+    this.getSettings = getSettings;
+    this.onProfileUpdate = onProfileUpdate;
+    this.onDeckChanged = onDeckChanged;
+    this.onOpenInStudio = onOpenInStudio;
+
+    // Track & Lyrics state
+    this.track = null; // { source, trackKey, youtubeId, exerciseId, title, artist, language, genre, durationMs, syncedLrc }
+    this.lines = []; // [{ start_ms, end_ms, text }]
+    this.prepared = []; // [{ skipped, words: [{ text, norm, masked, options, typed, solved, skippedWord, eliminated }] }]
+    this.activeLineIdx = -1;
+    this.activeBlank = null; // { lineIdx, wordIdx }
+
+    // Session metrics
+    this.score = 0;
+    this.combo = 0;
+    this.maxCombo = 0;
+    this.hits = 0;
+    this.mistakes = 0;
+    this.skips = 0;
+    this.totalGaps = 0;
+    this.speedBonus = 0;
+    this.sessionSaved = false;
+
+    // Auto-pause & Arcade state
+    this.pausedByApp = false;
+    this.waitingLineIdx = -1;
+    this.arcadeLife = 100; // 0..100
+    this.arcadeGameOver = false;
+    this.lastTickAt = performance.now();
+    this.blankShownAt = performance.now();
+    this.seekingByUser = false;
+
+    // Saved vocabulary tracking & encounter notifications
+    this.savedWords = {}; // { word_norm: { word, meaning, sentence, box, decks } }
+    this.notifiedWordsInSong = new Set();
+    this.encounterHideTimer = null;
+
+    this._bindControls();
+    this._bindKeyboard();
+    this._startSyncLoop();
+  }
+
+  async refreshSavedWords() {
+    try {
+      const data = await apiFetch("/api/cards/saved-index");
+      this.savedWords = data.words || {};
+      this._applySavedStylesToRenderedLyrics();
+      this._renderSongSavedSummary();
+    } catch (_e) {}
+  }
+
+  async togglePlayPause() {
+    if (!this.track) return;
+    if (this.player.isPlaying) {
+      this.pausedByApp = false;
+      await this.player.pause();
+    } else {
+      this.pausedByApp = false;
+      this.waitingLineIdx = -1;
+      this._hideWaitingPill();
+      await this.player.play();
+    }
+    this._updatePlayPauseLabel();
+  }
+
+  _bindControls() {
+    document.getElementById("btn-repeat-line")?.addEventListener("click", () => this.repeatLine());
+    document.getElementById("pill-repeat-btn")?.addEventListener("click", () => this.repeatLine());
+    document.getElementById("btn-skip-word")?.addEventListener("click", () => this.skipWord());
+    document.getElementById("pill-skip-btn")?.addEventListener("click", () => this.skipWord());
+    document.getElementById("btn-restart-song")?.addEventListener("click", () => this.restartSong());
+    document.getElementById("btn-finish-session")?.addEventListener("click", () => this.finishSession(false));
+    document.getElementById("btn-capture-active")?.addEventListener("click", () => this.captureActiveWord());
+    document.getElementById("btn-open-in-studio")?.addEventListener("click", () => {
+      if (this.track && this.onOpenInStudio) this.onOpenInStudio(this.track);
+    });
+
+    document.getElementById("btn-play-pause")?.addEventListener("click", () => this.togglePlayPause());
+    document.getElementById("saved-encounter-close")?.addEventListener("click", () => {
+      document.getElementById("saved-encounter-bar")?.classList.add("hidden");
+    });
+
+    document.getElementById("btn-rewind-5")?.addEventListener("click", () => {
+      const pos = Math.max(0, this.player.getPositionMs() - 5000);
+      this.pausedByApp = false;
+      this.waitingLineIdx = -1;
+      this.player.seek(pos, { ensurePlaying: true });
+    });
+
+    const slider = document.getElementById("media-seek-slider");
+    if (slider) {
+      slider.addEventListener("input", () => {
+        this.seekingByUser = true;
+        const dur = this.player.getDurationMs() || this.track?.durationMs || 0;
+        const target = Math.round((Number(slider.value) / 1000) * dur);
+        document.getElementById("time-current").textContent = formatTime(target);
+      });
+      slider.addEventListener("change", () => {
+        this.seekingByUser = false;
+        const dur = this.player.getDurationMs() || this.track?.durationMs || 0;
+        const target = Math.round((Number(slider.value) / 1000) * dur);
+        this.pausedByApp = false;
+        this.waitingLineIdx = -1;
+        this.player.seek(target);
+      });
+    }
+
+    // Summary Modal buttons
+    document.getElementById("sum-replay-btn")?.addEventListener("click", () => {
+      this._hideSummary();
+      this.restartSong();
+    });
+    document.getElementById("sum-close-btn")?.addEventListener("click", () => this._hideSummary());
+    document.getElementById("sum-continue-relaxed")?.addEventListener("click", () => {
+      this._hideSummary();
+      this.arcadeGameOver = false;
+      this.arcadeLife = 100;
+      document.getElementById("style-btn-relaxed")?.click();
+    });
+  }
+
+  _bindKeyboard() {
+    document.addEventListener("keydown", (ev) => {
+      // Only active when Play view is visible
+      const playView = document.getElementById("view-play");
+      if (!playView || !playView.classList.contains("active")) return;
+
+      // Ignore if typing inside an input/textarea/select or modal open
+      const tag = (ev.target?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (!document.getElementById("settings-modal")?.classList.contains("hidden")) return;
+      if (!document.getElementById("summary-modal")?.classList.contains("hidden")) return;
+
+      // Ctrl+S -> Capture active word as flashcard
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
+        ev.preventDefault();
+        this.captureActiveWord();
+        return;
+      }
+
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+
+      // Space -> Toggle Play / Pause for both YouTube and Spotify
+      if (ev.code === "Space" || ev.key === " ") {
+        ev.preventDefault();
+        if (document.activeElement && document.activeElement.tagName === "BUTTON") {
+          document.activeElement.blur();
+        }
+        this.togglePlayPause();
+        return;
+      }
+
+      if (ev.key === "Backspace") {
+        ev.preventDefault();
+        this.repeatLine();
+        return;
+      }
+
+      if (ev.key === "Tab" || ev.key === "ArrowRight") {
+        ev.preventDefault();
+        this.skipWord();
+        return;
+      }
+
+      const settings = this.getSettings();
+      if (settings.mode === "choice" && ["1", "2", "3", "4"].includes(ev.key)) {
+        ev.preventDefault();
+        this.chooseOption(Number(ev.key) - 1);
+        return;
+      }
+
+      if (settings.mode === "write" && ev.key.length === 1) {
+        const stripAccents = settings.strict_accents !== "true";
+        const chNorm = normalize(ev.key, stripAccents);
+        if (chNorm) {
+          ev.preventDefault();
+          this.handleTypedChar(ev.key);
+        }
+      }
+    });
+  }
+
+  async loadTrack(trackInfo, lines = []) {
+    this.track = {
+      source: trackInfo.source || "youtube",
+      trackKey: trackInfo.trackKey || (trackInfo.youtubeId ? `yt:${trackInfo.youtubeId}` : `sp:${trackInfo.artist}-${trackInfo.title}`),
+      youtubeId: trackInfo.youtubeId || null,
+      spotifyTrackId: trackInfo.spotifyTrackId || "",
+      spotifyPlaylistId: trackInfo.spotifyPlaylistId || null,
+      exerciseId: trackInfo.exerciseId || null,
+      title: trackInfo.title || "Bilinmeyen Şarkı",
+      artist: trackInfo.artist || "Bilinmeyen Sanatçı",
+      language: trackInfo.language || "en",
+      genre: trackInfo.genre || "Pop",
+      durationMs: Number(trackInfo.durationMs || 0),
+      syncedLrc: trackInfo.syncedLrc || "",
+    };
+
+    document.getElementById("current-track-title").textContent = this.track.title;
+    document.getElementById("current-track-artist").textContent = this.track.artist;
+    this.lines = lines || [];
+
+    if (!this.lines.length) {
+      this.prepared = [];
+      this._renderNoLyrics(trackInfo.lyricsMessage || "Bu şarkı için senkron şarkı sözü bulunamadı.");
+      this._resetMetrics();
+      return;
+    }
+
+    clearStatus();
+    await this.prepareCurrentSong();
+  }
+
+  async prepareCurrentSong() {
+    if (!this.track || !this.lines.length) return;
+    const settings = this.getSettings();
+    const rawLines = this.lines.map((l) => l.text);
+    const prep = await apiFetch("/api/dictation/prepare", {
+      method: "POST",
+      body: {
+        lines: rawLines,
+        difficulty: settings.difficulty,
+        language: this.track.language || "en",
+        mode: settings.mode,
+      },
+    });
+
+    this.prepared = (prep.lines || []).map((pl) => ({
+      skipped: Boolean(pl.skipped),
+      words: (pl.words || []).map((w) => ({
+        ...w,
+        typed: "",
+        solved: !w.masked,
+        skippedWord: false,
+        eliminated: new Set(),
+      })),
+    }));
+
+    this.totalGaps = Number(prep.total_gaps || 0);
+    this._resetMetrics();
+    this.activeLineIdx = 0;
+    this._selectFirstUnfinishedBlank(0);
+    this._renderLyrics();
+    this._renderChoicePanel();
+    this._updateHud();
+  }
+
+  _resetMetrics() {
+    this.score = 0;
+    this.combo = 0;
+    this.maxCombo = 0;
+    this.hits = 0;
+    this.mistakes = 0;
+    this.skips = 0;
+    this.speedBonus = 0;
+    this.sessionSaved = false;
+    this.pausedByApp = false;
+    this.waitingLineIdx = -1;
+    this.arcadeLife = 100;
+    this.arcadeGameOver = false;
+    this.blankShownAt = performance.now();
+    this.notifiedWordsInSong.clear();
+    document.getElementById("saved-encounter-bar")?.classList.add("hidden");
+    this._hideWaitingPill();
+    this._updateHud();
+  }
+
+  async restartSong() {
+    if (!this.track) return;
+    await this.prepareCurrentSong();
+    await this.player.seek(0, { ensurePlaying: true });
+  }
+
+  /* ---------------- Core Sync Loop (50 ms) ---------------- */
+
+  _startSyncLoop() {
+    window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(0.25, (now - this.lastTickAt) / 1000);
+      this.lastTickAt = now;
+
+      if (!this.track) return;
+
+      const posMs = this.player.getPositionMs();
+      const durMs = this.player.getDurationMs() || this.track.durationMs || 0;
+
+      // Update timeline UI
+      if (!this.seekingByUser) {
+        document.getElementById("time-current").textContent = formatTime(posMs);
+        document.getElementById("time-duration").textContent = formatTime(durMs);
+        const slider = document.getElementById("media-seek-slider");
+        if (slider && durMs > 0) {
+          slider.value = String(Math.min(1000, Math.round((posMs / durMs) * 1000)));
+        }
+      }
+      this._updatePlayPauseLabel();
+
+      if (!this.lines.length || !this.prepared.length) return;
+
+      const settings = this.getSettings();
+      const isKaraoke = settings.mode === "karaoke";
+      const isArcade = settings.game_style === "arcade" && !isKaraoke;
+
+      // Arcade life bar drain when waiting at line end
+      if (isArcade && !this.arcadeGameOver && this.pausedByApp && this.waitingLineIdx >= 0) {
+        this.arcadeLife = Math.max(0, this.arcadeLife - dt * 11.5);
+        this._updateArcadeBar();
+        if (this.arcadeLife <= 0) {
+          this.arcadeGameOver = true;
+          this.player.pause();
+          this.finishSession(true);
+          return;
+        }
+      }
+
+      // If currently paused by app waiting for blanks on waitingLineIdx, stay locked on that line
+      if (this.pausedByApp && this.waitingLineIdx >= 0) {
+        return;
+      }
+
+      // Check if active line has reached end_ms while blanks remain incomplete
+      if (!isKaraoke && this.activeLineIdx >= 0 && this.activeLineIdx < this.lines.length) {
+        const curLine = this.lines[this.activeLineIdx];
+        if (
+          this.player.isPlaying &&
+          posMs >= curLine.end_ms - 80 &&
+          this._hasUnfinishedBlanks(this.activeLineIdx)
+        ) {
+          this.waitingLineIdx = this.activeLineIdx;
+          this.pausedByApp = true;
+          this.player.pause();
+          this._showWaitingPill();
+          this._highlightActiveLine(this.activeLineIdx, true);
+          return;
+        }
+      }
+
+      // Normal line sync via binary search
+      const idx = findLineIndex(this.lines, posMs);
+      if (idx !== -1 && idx !== this.activeLineIdx) {
+        this.activeLineIdx = idx;
+        this._highlightActiveLine(idx, false);
+        this._checkLineSavedEncounters(idx);
+        if (!isKaraoke) {
+          this._selectFirstUnfinishedBlank(idx);
+          this._renderChoicePanel();
+        }
+      }
+
+      // Auto-complete check at end of song
+      if (
+        !this.sessionSaved &&
+        !isKaraoke &&
+        this.totalGaps > 0 &&
+        this.hits + this.skips >= this.totalGaps &&
+        this.activeLineIdx === this.lines.length - 1
+      ) {
+        this.finishSession(false);
+      }
+    }, 50);
+  }
+
+  _hasUnfinishedBlanks(lineIdx) {
+    const pl = this.prepared[lineIdx];
+    if (!pl || pl.skipped) return false;
+    return pl.words.some((w) => w.masked && !w.solved);
+  }
+
+  _selectFirstUnfinishedBlank(fromLineIdx) {
+    const start = Math.max(0, fromLineIdx);
+    const pl = this.prepared[start];
+    if (pl && !pl.skipped) {
+      const wIdx = pl.words.findIndex((w) => w.masked && !w.solved);
+      if (wIdx !== -1) {
+        this.activeBlank = { lineIdx: start, wordIdx: wIdx };
+        this.blankShownAt = performance.now();
+        this._syncActiveBlankClasses();
+        return true;
+      }
+    }
+    this.activeBlank = null;
+    this._syncActiveBlankClasses();
+    return false;
+  }
+
+  /* ---------------- Write Mode ---------------- */
+
+  handleTypedChar(rawChar) {
+    if (this.arcadeGameOver) return;
+    if (!this.activeBlank) {
+      if (this.activeLineIdx >= 0) this._selectFirstUnfinishedBlank(this.activeLineIdx);
+      if (!this.activeBlank) return;
+    }
+
+    const { lineIdx, wordIdx } = this.activeBlank;
+    const w = this.prepared[lineIdx]?.words[wordIdx];
+    if (!w || w.solved) return;
+
+    const stripAccents = this.getSettings().strict_accents !== "true";
+    const expectedFull = normalize(w.text, stripAccents);
+    const typedChar = normalize(rawChar, stripAccents);
+    if (!typedChar) return;
+
+    const nextIdx = w.typed.length;
+    const expectedSlice = expectedFull.slice(nextIdx, nextIdx + typedChar.length);
+
+    if (typedChar === expectedSlice) {
+      w.typed += typedChar;
+      this._updateWordDom(lineIdx, wordIdx);
+      if (w.typed.length >= expectedFull.length) {
+        this._completeBlank(lineIdx, wordIdx, false);
+      }
+    } else {
+      this.mistakes += 1;
+      this.combo = 0;
+      if (this.getSettings().game_style === "arcade") {
+        this.arcadeLife = Math.max(0, this.arcadeLife - 4);
+        this._updateArcadeBar();
+      }
+      this._flashWrongBlank(lineIdx, wordIdx);
+      this._updateHud();
+    }
+  }
+
+  /* ---------------- Choice Mode ---------------- */
+
+  chooseOption(optIndex) {
+    if (this.arcadeGameOver || !this.activeBlank) return;
+    const { lineIdx, wordIdx } = this.activeBlank;
+    const w = this.prepared[lineIdx]?.words[wordIdx];
+    if (!w || w.solved || !w.options || optIndex < 0 || optIndex >= w.options.length) return;
+    if (w.eliminated.has(optIndex)) return;
+
+    const picked = w.options[optIndex];
+    const stripAccents = this.getSettings().strict_accents !== "true";
+    if (normalize(picked, stripAccents) === normalize(w.text, stripAccents)) {
+      this._completeBlank(lineIdx, wordIdx, false);
+    } else {
+      w.eliminated.add(optIndex);
+      this.mistakes += 1;
+      this.combo = 0;
+      if (this.getSettings().game_style === "arcade") {
+        this.arcadeLife = Math.max(0, this.arcadeLife - 8);
+        this._updateArcadeBar();
+      }
+      this._renderChoicePanel(optIndex);
+      this._updateHud();
+    }
+  }
+
+  /* ---------------- Completion, Skip & Repeat ---------------- */
+
+  _completeBlank(lineIdx, wordIdx, wasSkipped) {
+    const w = this.prepared[lineIdx]?.words[wordIdx];
+    if (!w || w.solved) return;
+
+    w.solved = true;
+    w.skippedWord = Boolean(wasSkipped);
+
+    const diff = this.getSettings().difficulty || "beginner";
+    const mult = DIFF_MULT[diff] || 1.0;
+
+    if (wasSkipped) {
+      this.skips += 1;
+      this.combo = 0;
+      this.score = Math.max(0, this.score - Math.round(50 * mult));
+    } else {
+      this.hits += 1;
+      this.combo += 1;
+      if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+      const elapsedSec = (performance.now() - this.blankShownAt) / 1000;
+      const bonus = elapsedSec < 2.2 ? 35 : elapsedSec < 4.5 ? 15 : 0;
+      this.speedBonus += bonus;
+      this.score += Math.round((100 + this.combo * 15 + bonus) * mult);
+      if (this.getSettings().game_style === "arcade") {
+        this.arcadeLife = Math.min(100, this.arcadeLife + 12);
+        this._updateArcadeBar();
+      }
+    }
+
+    this._updateWordDom(lineIdx, wordIdx);
+
+    // If the newly revealed word is already in the user's saved vocabulary, notify them now!
+    const norm = normalize(w.text);
+    if (norm && this.savedWords[norm]) {
+      this._notifySavedEncounter(norm, lineIdx, wordIdx, true);
+    }
+
+    // Move to next blank on the same line
+    const hasMore = this._selectFirstUnfinishedBlank(lineIdx);
+    this._renderChoicePanel();
+    this._updateHud();
+
+    // Auto-resume ONLY if app caused the pause
+    if (!hasMore && this.pausedByApp && this.waitingLineIdx === lineIdx) {
+      this.pausedByApp = false;
+      this.waitingLineIdx = -1;
+      this._hideWaitingPill();
+      this._highlightActiveLine(lineIdx, false);
+      this.player.play();
+    }
+
+    // Check if all blanks across the entire song are done
+    if (this.totalGaps > 0 && this.hits + this.skips >= this.totalGaps && !this.sessionSaved) {
+      window.setTimeout(() => this.finishSession(false), 600);
+    }
+  }
+
+  skipWord() {
+    if (this.getSettings().mode === "karaoke" || this.arcadeGameOver) return;
+    if (!this.activeBlank && this.activeLineIdx >= 0) {
+      this._selectFirstUnfinishedBlank(this.activeLineIdx);
+    }
+    if (!this.activeBlank) return;
+    this._completeBlank(this.activeBlank.lineIdx, this.activeBlank.wordIdx, true);
+  }
+
+  repeatLine() {
+    if (!this.lines.length) return;
+    const idx = this.waitingLineIdx >= 0 ? this.waitingLineIdx : Math.max(0, this.activeLineIdx);
+    const line = this.lines[idx];
+    if (!line) return;
+    const targetMs = Math.max(0, line.start_ms - 400);
+    this.pausedByApp = false;
+    this.waitingLineIdx = -1;
+    this._hideWaitingPill();
+    this._highlightActiveLine(idx, false);
+    this.player.seek(targetMs, { ensurePlaying: true });
+  }
+
+  async captureActiveWord() {
+    if (!this.track || !this.lines.length) return;
+    const lineIdx = this.activeBlank ? this.activeBlank.lineIdx : this.activeLineIdx;
+    if (lineIdx < 0 || lineIdx >= this.lines.length) return;
+    const pl = this.prepared[lineIdx];
+    const lineText = this.lines[lineIdx].text;
+    let wordText = "";
+    if (this.activeBlank) {
+      wordText = pl?.words[this.activeBlank.wordIdx]?.text || "";
+    } else if (pl?.words?.length) {
+      wordText = pl.words.find((w) => normalize(w.text).length > 2)?.text || pl.words[0].text;
+    }
+    wordText = cleanWord(wordText);
+    if (!wordText) return;
+
+    try {
+      const res = await apiFetch("/api/cards/capture", {
+        method: "POST",
+        body: {
+          artist: this.track.artist,
+          title: this.track.title,
+          word: wordText,
+          sentence: lineText,
+          spotify_track_id: this.track.spotifyTrackId || "",
+          spotify_playlist_id: this.track.spotifyPlaylistId || null,
+          auto_enrich: true,
+        },
+      });
+      const syncedNames = (res.synced_playlists || []).map((p) => p.playlist_name);
+      const syncSuffix = syncedNames.length ? ` · Senkron: ${syncedNames.join(", ")}` : "";
+      const msg = res.created_deck
+        ? `"${wordText}" kaydedildi (yeni deste: ${res.deck.name})${syncSuffix}`
+        : `"${wordText}" şarkı destesine eklendi${syncSuffix}`;
+      showToast(msg, "success", 3800);
+      if (this.onDeckChanged) this.onDeckChanged();
+    } catch (err) {
+      showToast(err.message || "Kart eklenemedi.", err.status === 409 ? "info" : "error");
+    }
+  }
+
+  /* ---------------- Session Finish & Summary ---------------- */
+
+  async finishSession(isGameOver = false) {
+    if (!this.track) return;
+    const settings = this.getSettings();
+    if (settings.mode === "karaoke") {
+      showToast("Karaoke modu tamamlandı!", "success");
+      return;
+    }
+    this.sessionSaved = true;
+
+    let resData = null;
+    try {
+      resData = await apiFetch("/api/sessions", {
+        method: "POST",
+        body: {
+          exercise_id: this.track.exerciseId,
+          source: this.track.source,
+          track_key: this.track.trackKey,
+          title: this.track.title,
+          artist: this.track.artist,
+          language: this.track.language,
+          mode: settings.mode,
+          difficulty: settings.difficulty,
+          game_style: settings.game_style,
+          hits: this.hits,
+          mistakes: this.mistakes,
+          skips: this.skips,
+          total_gaps: this.totalGaps,
+          max_combo: this.maxCombo,
+          score: this.score,
+          speed_bonus: this.speedBonus,
+          completed: !isGameOver,
+        },
+      });
+      if (resData.profile && this.onProfileUpdate) {
+        this.onProfileUpdate(resData.profile);
+      }
+    } catch (_e) {
+      // still show local summary
+    }
+
+    const sess = resData?.session;
+    const grade = sess?.grade || "B";
+    const acc = sess?.accuracy ?? this._calcAccuracy();
+    const isBest = Boolean(resData?.is_new_best);
+
+    const modal = document.getElementById("summary-modal");
+    document.getElementById("summary-grade").textContent = isGameOver ? "!" : grade;
+    document.getElementById("summary-title").textContent = isGameOver
+      ? "Arcade Süre Doldu"
+      : isBest
+      ? "Yeni Kişisel Rekor!"
+      : "Oturum Tamamlandı";
+    document.getElementById("summary-subtitle").textContent = `${this.track.artist} — ${this.track.title}`;
+    document.getElementById("sum-score").textContent = String(sess?.score ?? this.score);
+    document.getElementById("sum-accuracy").textContent = `${acc}%`;
+    document.getElementById("sum-counts").textContent = `${this.hits} / ${this.mistakes} / ${this.skips}`;
+    document.getElementById("sum-combo").textContent = `${this.maxCombo}x`;
+    document.getElementById("sum-continue-relaxed")?.classList.toggle("hidden", !isGameOver);
+    modal?.classList.remove("hidden");
+  }
+
+  _hideSummary() {
+    document.getElementById("summary-modal")?.classList.add("hidden");
+  }
+
+  /* ---------------- Rendering ---------------- */
+
+  _renderLyrics() {
+    const container = document.getElementById("lyrics-container");
+    if (!container) return;
+
+    const list = document.createElement("div");
+    list.className = "lyrics-list";
+    list.id = "lyrics-list";
+
+    this.prepared.forEach((pl, lineIdx) => {
+      const lineDiv = document.createElement("div");
+      lineDiv.className = "lyric-line";
+      lineDiv.dataset.lineIdx = String(lineIdx);
+      if (lineIdx === this.activeLineIdx) lineDiv.classList.add("active");
+
+      lineDiv.addEventListener("click", (ev) => {
+        if (ev.target.closest(".lyric-word") || ev.target.closest(".blank-slot")) return;
+        const targetLine = this.lines[lineIdx];
+        if (!targetLine) return;
+        this.pausedByApp = false;
+        this.waitingLineIdx = -1;
+        this._hideWaitingPill();
+        this.activeLineIdx = lineIdx;
+        this._highlightActiveLine(lineIdx, false);
+        this._selectFirstUnfinishedBlank(lineIdx);
+        this._renderChoicePanel();
+        this.player.seek(targetLine.start_ms, { ensurePlaying: true });
+      });
+
+      pl.words.forEach((w, wordIdx) => {
+        lineDiv.appendChild(this._buildWordNode(lineIdx, wordIdx, w));
+      });
+
+      list.appendChild(lineDiv);
+    });
+
+    container.innerHTML = "";
+    container.appendChild(list);
+    this._syncActiveBlankClasses();
+    this._renderSongSavedSummary();
+  }
+
+  _applySavedStylesToRenderedLyrics() {
+    document.querySelectorAll("#lyrics-list .lyric-word").forEach((el) => {
+      const wn = normalize(el.textContent || "");
+      const info = wn ? this.savedWords[wn] : null;
+      el.classList.toggle("saved-vocab", Boolean(info));
+      el.title = info
+        ? `Kayıtlı kelimen${info.meaning ? `: ${info.meaning}` : ""} — Sözlük için tıkla`
+        : "Sözlük ve kart kaydetmek için tıkla";
+    });
+  }
+
+  _renderSongSavedSummary() {
+    const el = document.getElementById("song-saved-summary");
+    if (!el) return;
+    if (!this.prepared.length) {
+      el.classList.add("hidden");
+      return;
+    }
+    const found = new Map();
+    for (const pl of this.prepared) {
+      for (const w of pl.words) {
+        const wn = normalize(w.text);
+        if (wn && this.savedWords[wn] && !found.has(wn)) {
+          found.set(wn, this.savedWords[wn]);
+        }
+      }
+    }
+    if (!found.size) {
+      el.classList.add("hidden");
+      return;
+    }
+    const preview = Array.from(found.values())
+      .slice(0, 6)
+      .map((item) => `<em>${escapeHtml(item.word)}</em>`)
+      .join(", ");
+    const extra = found.size > 6 ? ` +${found.size - 6}` : "";
+    el.innerHTML = `Bu şarkıda <strong>${found.size} kayıtlı kelimen</strong> geçiyor: ${preview}${extra}`;
+    el.classList.remove("hidden");
+  }
+
+  _checkLineSavedEncounters(lineIdx) {
+    const pl = this.prepared[lineIdx];
+    if (!pl || !pl.words) return;
+    pl.words.forEach((w, wordIdx) => {
+      // Never spoil an unsolved hidden blank; wait until solved/revealed
+      if (w.masked && !w.solved) return;
+      const wn = normalize(w.text);
+      if (wn && this.savedWords[wn] && !this.notifiedWordsInSong.has(wn)) {
+        this._notifySavedEncounter(wn, lineIdx, wordIdx, false);
+      }
+    });
+  }
+
+  _notifySavedEncounter(wordNorm, lineIdx, wordIdx, fromSolve) {
+    const info = this.savedWords[wordNorm];
+    if (!info || this.notifiedWordsInSong.has(wordNorm)) return;
+    this.notifiedWordsInSong.add(wordNorm);
+
+    const bar = document.getElementById("saved-encounter-bar");
+    const titleEl = document.getElementById("saved-encounter-title");
+    const detailEl = document.getElementById("saved-encounter-detail");
+    const meaningPart = info.meaning ? ` — ${info.meaning}` : "";
+    const deckPart = info.decks?.length ? ` (${info.decks[0]})` : "";
+
+    if (bar && titleEl && detailEl) {
+      titleEl.textContent = fromSolve
+        ? `Kayıtlı kelimeni hatırladın: "${info.word}"`
+        : `Kayıtlı kelimen karşına çıktı: "${info.word}"`;
+      detailEl.textContent = `${info.meaning || "Anlam girilmemiş"}${deckPart}`;
+      bar.classList.remove("hidden");
+      if (this.encounterHideTimer) window.clearTimeout(this.encounterHideTimer);
+      this.encounterHideTimer = window.setTimeout(() => {
+        bar.classList.add("hidden");
+      }, 6500);
+    }
+
+    const wordEl = document.querySelector(
+      `#lyrics-list [data-line-idx="${lineIdx}"][data-word-idx="${wordIdx}"]`
+    );
+    if (wordEl) {
+      wordEl.classList.remove("saved-encounter-pulse");
+      void wordEl.offsetWidth;
+      wordEl.classList.add("saved-encounter-pulse");
+    }
+
+    showToast(`Kayıtlı kelimen karşına çıktı: "${info.word}"${meaningPart}`, "info", 4200);
+  }
+
+  _buildWordNode(lineIdx, wordIdx, w) {
+    if (!w.masked || w.solved) {
+      const span = document.createElement("span");
+      span.className = "lyric-word";
+      if (w.masked && w.solved) {
+        span.classList.add(w.skippedWord ? "skipped" : "solved");
+      }
+      const wn = normalize(w.text);
+      const savedInfo = wn ? this.savedWords[wn] : null;
+      if (savedInfo) {
+        span.classList.add("saved-vocab");
+      }
+      span.dataset.lineIdx = String(lineIdx);
+      span.dataset.wordIdx = String(wordIdx);
+      span.textContent = w.text;
+      span.title = savedInfo
+        ? `Kayıtlı kelimen${savedInfo.meaning ? `: ${savedInfo.meaning}` : ""} — Sözlük için tıkla`
+        : "Sözlük ve kart kaydetmek için tıkla";
+      span.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this.popover.open({
+          word: w.text,
+          sentence: this.lines[lineIdx]?.text || "",
+          anchorEl: span,
+          sourceLang: this.track?.language || "en",
+        });
+      });
+      return span;
+    }
+
+    const slot = document.createElement("span");
+    slot.className = "blank-slot";
+    slot.dataset.lineIdx = String(lineIdx);
+    slot.dataset.wordIdx = String(wordIdx);
+
+    const stripAccents = this.getSettings().strict_accents !== "true";
+    const expected = normalize(w.text, stripAccents);
+    const len = Math.max(1, expected.length);
+
+    for (let i = 0; i < len; i += 1) {
+      const ch = document.createElement("span");
+      ch.className = "blank-char";
+      if (i < w.typed.length) {
+        ch.textContent = w.typed[i];
+        ch.classList.add("typed");
+      } else {
+        ch.textContent = "•";
+        if (i === w.typed.length) ch.classList.add("cursor");
+      }
+      slot.appendChild(ch);
+    }
+
+    slot.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this.activeBlank = { lineIdx, wordIdx };
+      this.blankShownAt = performance.now();
+      this._syncActiveBlankClasses();
+      this._renderChoicePanel();
+    });
+    return slot;
+  }
+
+  _updateWordDom(lineIdx, wordIdx) {
+    const selector = `[data-line-idx="${lineIdx}"][data-word-idx="${wordIdx}"]`;
+    const oldEl = document.querySelector(`#lyrics-list ${selector}`);
+    const w = this.prepared[lineIdx]?.words[wordIdx];
+    if (!oldEl || !w) return;
+    const fresh = this._buildWordNode(lineIdx, wordIdx, w);
+    oldEl.replaceWith(fresh);
+    this._syncActiveBlankClasses();
+  }
+
+  _flashWrongBlank(lineIdx, wordIdx) {
+    const el = document.querySelector(`#lyrics-list [data-line-idx="${lineIdx}"][data-word-idx="${wordIdx}"]`);
+    if (!el) return;
+    el.classList.remove("wrong");
+    void el.offsetWidth;
+    el.classList.add("wrong");
+    window.setTimeout(() => el.classList.remove("wrong"), 320);
+  }
+
+  _syncActiveBlankClasses() {
+    document.querySelectorAll("#lyrics-list .blank-slot.active-blank").forEach((el) => {
+      el.classList.remove("active-blank");
+    });
+    if (!this.activeBlank) return;
+    const { lineIdx, wordIdx } = this.activeBlank;
+    const el = document.querySelector(`#lyrics-list [data-line-idx="${lineIdx}"][data-word-idx="${wordIdx}"]`);
+    if (el) el.classList.add("active-blank");
+  }
+
+  _highlightActiveLine(activeIdx, isWaiting) {
+    const rows = document.querySelectorAll("#lyrics-list .lyric-line");
+    rows.forEach((row, i) => {
+      row.classList.toggle("active", i === activeIdx);
+      row.classList.toggle("past", i < activeIdx);
+      row.classList.toggle("waiting-pause", i === activeIdx && Boolean(isWaiting));
+    });
+    const activeRow = rows[activeIdx];
+    if (activeRow) {
+      activeRow.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
+  _renderChoicePanel(wrongFlashIdx = -1) {
+    const panel = document.getElementById("choice-panel");
+    const grid = document.getElementById("choice-options-grid");
+    const writeHelper = document.getElementById("write-helper-card");
+    const mode = this.getSettings().mode;
+
+    if (panel) panel.classList.toggle("hidden", mode !== "choice");
+    if (writeHelper) writeHelper.classList.toggle("hidden", mode !== "write");
+    if (mode !== "choice" || !grid) return;
+
+    if (!this.activeBlank) {
+      grid.innerHTML = `<div class="deck-sub" style="grid-column:1/-1;text-align:center;padding:8px;">Bu satır tamamlandı, sıradaki boşluk bekleniyor...</div>`;
+      return;
+    }
+
+    const { lineIdx, wordIdx } = this.activeBlank;
+    const w = this.prepared[lineIdx]?.words[wordIdx];
+    const opts = w?.options || [];
+
+    grid.innerHTML = opts
+      .map((opt, idx) => {
+        const elim = w.eliminated.has(idx);
+        const wrongCls = idx === wrongFlashIdx ? "wrong" : "";
+        return `
+          <button type="button" class="choice-btn ${elim ? "eliminated" : ""} ${wrongCls}" data-opt-idx="${idx}" ${elim ? "disabled" : ""}>
+            <span class="choice-key">${idx + 1}</span>
+            <span>${escapeHtml(opt)}</span>
+          </button>
+        `;
+      })
+      .join("");
+
+    grid.querySelectorAll(".choice-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.chooseOption(Number(btn.dataset.optIdx));
+      });
+    });
+  }
+
+  _renderNoLyrics(message) {
+    const container = document.getElementById("lyrics-container");
+    if (!container) return;
+    container.innerHTML = `
+      <div class="empty-stage">
+        <h3>Senkron Şarkı Sözü Bulunamadı</h3>
+        <p>${escapeHtml(message)}</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+          <button class="btn btn-primary" id="inline-search-lrc-btn" type="button">LRCLIB’de Farklı Sorguyla Ara</button>
+          <button class="btn" id="inline-open-studio-btn" type="button">Stüdyo’da Kendin Senkronla</button>
+        </div>
+        <div style="width:100%;max-width:460px;margin-top:10px;">
+          <textarea class="textarea" id="inline-paste-lrc" placeholder="Veya [00:12.00] formatında LRC yapıştırın..." style="min-height:90px;"></textarea>
+          <button class="btn btn-sm" id="inline-apply-lrc-btn" type="button" style="margin-top:8px;">Yapıştırılan LRC’yi Yükle</button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("inline-open-studio-btn")?.addEventListener("click", () => {
+      if (this.track && this.onOpenInStudio) this.onOpenInStudio(this.track);
+    });
+
+    document.getElementById("inline-search-lrc-btn")?.addEventListener("click", async () => {
+      const q = window.prompt("LRCLIB arama sorgusu (Sanatçı Şarkı):", `${this.track?.artist || ""} ${this.track?.title || ""}`.trim());
+      if (!q) return;
+      try {
+        const res = await apiFetch(`/api/lyrics/search?q=${encodeURIComponent(q)}&duration_ms=${this.track?.durationMs || 0}`);
+        if (res.status === "ok" && res.lines?.length) {
+          this.track.syncedLrc = res.synced_lrc || "";
+          this.lines = res.lines;
+          showToast("Senkron şarkı sözleri bulundu!", "success");
+          await this.prepareCurrentSong();
+        } else {
+          showToast(res.message || "Eşleşen zaman damgalı söz bulunamadı.", "error");
+        }
+      } catch (err) {
+        showToast(err.message || "Arama başarısız.", "error");
+      }
+    });
+
+    document.getElementById("inline-apply-lrc-btn")?.addEventListener("click", async () => {
+      const raw = document.getElementById("inline-paste-lrc")?.value || "";
+      if (!raw.trim()) return;
+      try {
+        const res = await apiFetch("/api/lyrics/parse", {
+          method: "POST",
+          body: { lrc: raw, duration_ms: this.track?.durationMs || 0 },
+        });
+        if (res.status === "ok" && res.lines?.length) {
+          this.track.syncedLrc = raw;
+          this.lines = res.lines;
+          showToast("LRC yüklendi!", "success");
+          await this.prepareCurrentSong();
+        } else {
+          showToast(res.message || "Geçerli LRC satırı bulunamadı.", "error");
+        }
+      } catch (err) {
+        showToast(err.message || "LRC çözümlenemedi.", "error");
+      }
+    });
+  }
+
+  _calcAccuracy() {
+    const attempts = this.hits + this.mistakes + this.skips;
+    return attempts > 0 ? Math.round((this.hits / attempts) * 100) : 100;
+  }
+
+  _updateHud() {
+    document.getElementById("hud-score").textContent = String(this.score);
+    document.getElementById("hud-combo").textContent = `${this.combo}x`;
+    document.getElementById("hud-progress").textContent = `${this.hits + this.skips} / ${this.totalGaps}`;
+    document.getElementById("hud-mistakes").textContent = String(this.mistakes);
+    document.getElementById("hud-accuracy").textContent = `${this._calcAccuracy()}%`;
+    this._updateArcadeBar();
+  }
+
+  _updateArcadeBar() {
+    const settings = this.getSettings();
+    const wrap = document.getElementById("arcade-life-wrap");
+    if (!wrap) return;
+    const show = settings.game_style === "arcade" && settings.mode !== "karaoke";
+    wrap.classList.toggle("hidden", !show);
+    if (!show) return;
+    const fill = document.getElementById("arcade-life-fill");
+    const pct = document.getElementById("arcade-life-pct");
+    const clamped = Math.max(0, Math.min(100, this.arcadeLife));
+    if (fill) {
+      fill.style.transform = `scaleX(${(clamped / 100).toFixed(3)})`;
+      fill.classList.toggle("warn", clamped <= 55 && clamped > 25);
+      fill.classList.toggle("danger", clamped <= 25);
+    }
+    if (pct) pct.textContent = `${Math.round(clamped)}%`;
+  }
+
+  _showWaitingPill() {
+    document.getElementById("lyrics-waiting-pill")?.classList.remove("hidden");
+  }
+
+  _hideWaitingPill() {
+    document.getElementById("lyrics-waiting-pill")?.classList.add("hidden");
+  }
+
+  _updatePlayPauseLabel() {
+    const btn = document.getElementById("btn-play-pause");
+    const syncLabel = document.getElementById("sync-status-label");
+    if (btn) btn.textContent = this.player.isPlaying ? "Duraklat" : "Oynat";
+    if (syncLabel) {
+      syncLabel.textContent = this.pausedByApp
+        ? "Boşluk bekleniyor"
+        : this.player.isPlaying
+        ? this.player.source === "spotify"
+          ? "Spotify senkron"
+          : "YouTube senkron"
+        : "Duraklatıldı";
+    }
+  }
+}

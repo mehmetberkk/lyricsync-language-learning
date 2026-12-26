@@ -1,0 +1,893 @@
+"""FastAPI HTTP API and static asset server for LyricSync Studio."""
+
+from __future__ import annotations
+
+import webbrowser
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from src import (
+    db,
+    dictation_engine,
+    dictionary_service,
+    enrichment_service,
+    exercise_service,
+    flashcard_service,
+    lrc_service,
+    playlist_sync_service,
+    spotify_client,
+    youtube_service,
+)
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = BASE_DIR / "static"
+
+VALID_MODES = {"write", "choice", "karaoke"}
+VALID_DIFFICULTIES = {"beginner", "intermediate", "advanced", "expert"}
+VALID_STYLES = {"relaxed", "arcade"}
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    db.init()
+    exercise_service.seed_curated_exercises()
+    yield
+
+
+app = FastAPI(title="LyricSync Studio", version="2.0.0", lifespan=lifespan)
+
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_exception_handler(_request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={"detail": "Geçersiz istek parametreleri.", "errors": exc.errors()},
+    )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(_request: Request, _exc: Exception):
+    return JSONResponse(
+        status_code=500,
+        content={"status": "error", "message": "Beklenmeyen bir sunucu hatası oluştu."},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Request Models
+# ---------------------------------------------------------------------------
+
+class SeekBody(BaseModel):
+    position_ms: int = Field(..., ge=0)
+
+
+class SettingsPatch(BaseModel):
+    mode: str | None = None
+    difficulty: str | None = None
+    game_style: str | None = None
+    target_lang: str | None = None
+    ui_lang: str | None = None
+    strict_accents: str | bool | None = None
+    playback_speed: str | float | None = None
+    spotify_client_id: str | None = None
+    gemini_api_key: str | None = None
+    clear_gemini_key: bool = False
+
+
+class PrepareBody(BaseModel):
+    lines: list[str]
+    difficulty: str = "beginner"
+    language: str = "en"
+    mode: str = "write"
+
+
+class ParseLrcBody(BaseModel):
+    lrc: str
+    duration_ms: int = 0
+
+
+class DeckCreateBody(BaseModel):
+    name: str
+
+
+class CardCreateBody(BaseModel):
+    word: str
+    sentence: str = ""
+    meaning: str = ""
+    details: str = ""
+    examples: list[dict[str, str]] = Field(default_factory=list)
+    image_url: str = ""
+    auto_enrich: bool = False
+
+
+class CardUpdateBody(BaseModel):
+    word: str | None = None
+    sentence: str | None = None
+    meaning: str | None = None
+    details: str | None = None
+    examples: list[dict[str, str]] | None = None
+    image_url: str | None = None
+
+
+class CaptureBody(BaseModel):
+    artist: str
+    title: str
+    word: str
+    sentence: str = ""
+    meaning: str = ""
+    details: str = ""
+    examples: list[dict[str, str]] = Field(default_factory=list)
+    image_url: str = ""
+    spotify_track_id: str = ""
+    spotify_playlist_id: str | None = None
+    auto_enrich: bool = False
+
+
+class PlayTrackBody(BaseModel):
+    track_uri: str | None = None
+    context_uri: str | None = None
+    offset_uri: str | None = None
+
+
+class PlaylistWordBody(BaseModel):
+    word: str
+    meaning: str = ""
+    sentence: str = ""
+    track_id: str = ""
+    artist: str = ""
+    title: str = ""
+    auto_enrich: bool = False
+
+
+class EnrichCardBody(BaseModel):
+    overwrite_meaning: bool = False
+
+
+class RateBody(BaseModel):
+    rating: str
+
+
+class ExerciseBody(BaseModel):
+    title: str
+    artist: str
+    synced_lrc: str
+    youtube_url: str | None = None
+    spotify_track_id: str | None = None
+    language: str = "en"
+    genre: str = "Pop"
+    duration_ms: int = 0
+
+
+class SessionBody(BaseModel):
+    exercise_id: int | None = None
+    source: str = "youtube"
+    track_key: str
+    title: str
+    artist: str
+    language: str = "en"
+    mode: str = "write"
+    difficulty: str = "beginner"
+    game_style: str = "relaxed"
+    hits: int = Field(0, ge=0)
+    mistakes: int = Field(0, ge=0)
+    skips: int = Field(0, ge=0)
+    total_gaps: int = Field(0, ge=0)
+    max_combo: int = Field(0, ge=0)
+    score: int | None = Field(None, ge=0)
+    speed_bonus: int = Field(0, ge=0)
+    completed: bool = True
+
+
+# ---------------------------------------------------------------------------
+# System & Static
+# ---------------------------------------------------------------------------
+
+@app.get("/")
+def serve_index():
+    index_path = STATIC_DIR / "index.html"
+    if not index_path.exists():
+        raise HTTPException(status_code=404, detail="Arayüz dosyası bulunamadı.")
+    return FileResponse(str(index_path), media_type="text/html; charset=utf-8")
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "version": "2.0.0"}
+
+
+@app.get("/api/languages")
+def get_languages():
+    return {"languages": youtube_service.SUPPORTED_LANGUAGES}
+
+
+# ---------------------------------------------------------------------------
+# Spotify Auth
+# ---------------------------------------------------------------------------
+
+@app.get("/api/auth/status")
+def auth_status():
+    return {
+        "connected": spotify_client.is_connected(),
+        "has_client_id": bool(spotify_client.get_client_id()),
+    }
+
+
+@app.post("/api/auth/login")
+def auth_login():
+    try:
+        url = spotify_client.build_auth_url()
+    except ValueError as exc:
+        return {"status": "missing_client_id", "message": str(exc)}
+    webbrowser.open(url)
+    return {"status": "ok", "auth_url": url}
+
+
+@app.get("/callback")
+def auth_callback(
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
+    if error:
+        return HTMLResponse(
+            content=(
+                "<!doctype html><html lang='tr'><head><meta charset='utf-8'>"
+                "<title>Spotify Bağlantısı İptal Edildi</title>"
+                "<style>body{font-family:system-ui,sans-serif;background:#0f1115;color:#f3f4f6;"
+                "display:grid;place-items:center;min-height:100vh;margin:0;text-align:center}"
+                ".box{background:#181c24;padding:32px;border-radius:14px;border:1px solid #2b3240;max-width:420px}"
+                "</style></head><body><div class='box'><h2>Spotify Bağlantısı İptal Edildi</h2>"
+                "<p>İzin verilmedi. Bu sekmeyi kapatıp uygulamaya dönebilirsiniz.</p></div></body></html>"
+            ),
+            status_code=400,
+        )
+    if not code or not state:
+        return HTMLResponse(
+            content="<html><body><h2>Eksik OAuth parametreleri.</h2></body></html>",
+            status_code=400,
+        )
+    res = spotify_client.exchange_code(code, state)
+    if res.get("status") != "ok":
+        msg = res.get("message", "Spotify bağlantısı tamamlanamadı.")
+        return HTMLResponse(
+            content=(
+                "<!doctype html><html lang='tr'><head><meta charset='utf-8'>"
+                "<title>Spotify Bağlantı Hatası</title>"
+                "<style>body{font-family:system-ui,sans-serif;background:#0f1115;color:#f3f4f6;"
+                "display:grid;place-items:center;min-height:100vh;margin:0;text-align:center}"
+                ".box{background:#181c24;padding:32px;border-radius:14px;border:1px solid #ef4444;max-width:420px}"
+                "</style></head><body><div class='box'><h2>Bağlantı Hatası</h2>"
+                f"<p>{msg}</p></div></body></html>"
+            ),
+            status_code=400,
+        )
+
+    return HTMLResponse(
+        content=(
+            "<!doctype html><html lang='tr'><head><meta charset='utf-8'>"
+            "<title>Spotify Bağlandı</title>"
+            "<style>body{font-family:system-ui,sans-serif;background:#0f1115;color:#f3f4f6;"
+            "display:grid;place-items:center;min-height:100vh;margin:0;text-align:center}"
+            ".box{background:#181c24;padding:32px;border-radius:14px;border:1px solid #22c55e;max-width:420px}"
+            "a{color:#22c55e;text-decoration:none;font-weight:600}</style></head>"
+            "<body><div class='box'><h2>Spotify Bağlandı</h2>"
+            "<p>Artık uygulamaya dönebilirsiniz. Bu pencereyi kapatabilirsiniz.</p>"
+            "<p><a href='http://127.0.0.1:8888'>LyricSync Studio'ya Dön</a></p></div>"
+            "<script>setTimeout(()=>window.close(),1500);</script></body></html>"
+        )
+    )
+
+
+@app.post("/api/auth/logout")
+def auth_logout():
+    spotify_client.disconnect()
+    return {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# Spotify Playback Proxy
+# ---------------------------------------------------------------------------
+
+@app.get("/api/playback")
+def get_playback():
+    return spotify_client.get_playback()
+
+
+@app.post("/api/playback/pause")
+def playback_pause():
+    return spotify_client.pause()
+
+
+@app.post("/api/playback/play")
+def playback_play(body: PlayTrackBody | None = None):
+    if body is None:
+        return spotify_client.play()
+    return spotify_client.play(
+        track_uri=body.track_uri,
+        context_uri=body.context_uri,
+        offset_uri=body.offset_uri,
+    )
+
+
+@app.post("/api/playback/seek")
+def playback_seek(body: SeekBody):
+    return spotify_client.seek(body.position_ms)
+
+
+# ---------------------------------------------------------------------------
+# Spotify User & Synced Playlists
+# ---------------------------------------------------------------------------
+
+@app.get("/api/spotify/me")
+def spotify_me():
+    return spotify_client.get_current_user()
+
+
+@app.get("/api/spotify/playlists")
+def list_spotify_playlists():
+    return {
+        "connected": spotify_client.is_connected(),
+        "playlists": playlist_sync_service.get_playlists_overview(),
+    }
+
+
+@app.post("/api/spotify/playlists/sync")
+def sync_spotify_playlists(force: bool = False):
+    return playlist_sync_service.sync_all_playlists(force=force)
+
+
+@app.get("/api/spotify/playlists/{playlist_id}")
+def get_spotify_playlist_detail(playlist_id: str):
+    detail = playlist_sync_service.get_playlist_detail(playlist_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Spotify çalma listesi bulunamadı.")
+    return detail
+
+
+@app.post("/api/spotify/playlists/{playlist_id}/words", status_code=201)
+def add_word_to_spotify_playlist(
+    playlist_id: str,
+    body: PlaylistWordBody,
+    background_tasks: BackgroundTasks,
+):
+    try:
+        res = playlist_sync_service.save_word_to_playlist(
+            playlist_id,
+            word=body.word,
+            meaning=body.meaning,
+            sentence=body.sentence,
+            track_id=body.track_id,
+            artist=body.artist,
+            title=body.title,
+        )
+        if body.auto_enrich and res.get("card", {}).get("id"):
+            background_tasks.add_task(enrichment_service.enrich_card, int(res["card"]["id"]))
+        return res
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        status_code = 409 if "zaten" in str(exc).lower() else 422
+        raise HTTPException(status_code=status_code, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# YouTube Integration
+# ---------------------------------------------------------------------------
+
+@app.get("/api/youtube/search")
+def youtube_search(q: str = Query(..., min_length=1), limit: int = Query(12, ge=1, le=25)):
+    return youtube_service.search_youtube(q, limit=limit)
+
+
+@app.get("/api/youtube/resolve")
+def youtube_resolve(
+    url: str = Query(..., min_length=1),
+    artist: str = "",
+    title: str = "",
+    duration_ms: int = Query(0, ge=0),
+):
+    return youtube_service.resolve_youtube_video(
+        url,
+        artist_override=artist,
+        title_override=title,
+        duration_ms=duration_ms,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Lyrics
+# ---------------------------------------------------------------------------
+
+@app.get("/api/lyrics")
+def get_lyrics(
+    artist: str = Query(..., min_length=1),
+    title: str = Query(..., min_length=1),
+    duration_ms: int = Query(..., ge=0),
+    fallback_search: bool = False,
+):
+    return lrc_service.get_lyrics(
+        artist,
+        title,
+        duration_ms,
+        fallback_search=fallback_search,
+    )
+
+
+@app.get("/api/lyrics/search")
+def search_lyrics(
+    q: str = Query("", max_length=200),
+    artist: str = "",
+    title: str = "",
+    duration_ms: int = Query(0, ge=0),
+):
+    if not q.strip() and not (artist.strip() or title.strip()):
+        raise HTTPException(status_code=422, detail="Arama sorgusu gerekli.")
+    return lrc_service.search_lrclib(
+        q or f"{artist} {title}",
+        artist=artist,
+        title=title,
+        duration_ms=duration_ms,
+    )
+
+
+@app.post("/api/lyrics/parse")
+def parse_lyrics(body: ParseLrcBody):
+    parsed = lrc_service.parse_lrc(body.lrc)
+    if not parsed:
+        return {"status": "no_lyrics", "message": "Geçerli zaman damgalı satır ([mm:ss.xx]) bulunamadı."}
+    return {"status": "ok", "lines": lrc_service.build_lines(parsed, body.duration_ms)}
+
+
+# ---------------------------------------------------------------------------
+# Settings & Dictation
+# ---------------------------------------------------------------------------
+
+def _public_settings() -> dict[str, Any]:
+    raw = db.get_all_settings()
+    has_gemini = bool(enrichment_service.get_gemini_api_key())
+    raw["gemini_api_key"] = ""
+    raw["has_gemini_key"] = has_gemini
+    return raw
+
+
+@app.get("/api/settings")
+def get_settings():
+    return _public_settings()
+
+
+@app.put("/api/settings")
+def update_settings(body: SettingsPatch):
+    if body.mode is not None:
+        m = body.mode.lower().strip()
+        if m not in VALID_MODES:
+            raise HTTPException(status_code=422, detail=f"Geçersiz oyun modu: {body.mode}")
+        db.set_setting("mode", m)
+
+    if body.difficulty is not None:
+        d = body.difficulty.lower().strip()
+        if d not in VALID_DIFFICULTIES:
+            raise HTTPException(status_code=422, detail=f"Geçersiz zorluk seviyesi: {body.difficulty}")
+        db.set_setting("difficulty", d)
+
+    if body.game_style is not None:
+        s = body.game_style.lower().strip()
+        if s not in VALID_STYLES:
+            raise HTTPException(status_code=422, detail=f"Geçersiz oyun stili: {body.game_style}")
+        db.set_setting("game_style", s)
+
+    if body.target_lang is not None:
+        db.set_setting("target_lang", body.target_lang.lower().strip()[:5] or "tr")
+
+    if body.ui_lang is not None:
+        db.set_setting("ui_lang", body.ui_lang.lower().strip()[:5] or "tr")
+
+    if body.strict_accents is not None:
+        val = "true" if str(body.strict_accents).lower() in ("true", "1", "yes") else "false"
+        db.set_setting("strict_accents", val)
+
+    if body.playback_speed is not None:
+        try:
+            spd = float(body.playback_speed)
+            if spd < 0.25 or spd > 2.0:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Oynatma hızı 0.25 ile 2.0 arasında olmalıdır.")
+        db.set_setting("playback_speed", f"{spd:.2f}".rstrip("0").rstrip("."))
+
+    if body.spotify_client_id is not None:
+        db.set_setting("spotify_client_id", body.spotify_client_id.strip())
+
+    if body.clear_gemini_key:
+        db.set_setting("gemini_api_key", "")
+    elif body.gemini_api_key is not None and body.gemini_api_key.strip():
+        db.set_setting("gemini_api_key", body.gemini_api_key.strip())
+
+    return _public_settings()
+
+
+@app.post("/api/dictation/prepare")
+def prepare_dictation(body: PrepareBody):
+    try:
+        return dictation_engine.prepare(
+            body.lines,
+            body.difficulty,
+            language=body.language,
+            mode=body.mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Dictionary & Translation
+# ---------------------------------------------------------------------------
+
+@app.get("/api/dictionary")
+def lookup_dictionary(
+    word: str = Query(..., min_length=1),
+    source_lang: str = "en",
+    target_lang: str | None = None,
+):
+    tgt = target_lang or db.get_setting("target_lang", "tr") or "tr"
+    return dictionary_service.lookup_word(word, source_lang=source_lang, target_lang=tgt)
+
+
+@app.get("/api/enrichment/word")
+def enrich_word_preview(
+    word: str = Query(..., min_length=1),
+    sentence: str = "",
+    source_lang: str = "en",
+    target_lang: str | None = None,
+):
+    return enrichment_service.enrich_word(
+        word,
+        sentence=sentence,
+        source_lang=source_lang,
+        target_lang=target_lang,
+    )
+
+
+@app.get("/api/enrichment/images")
+def search_word_images(q: str = Query(..., min_length=1), limit: int = Query(6, ge=1, le=12)):
+    return {"images": enrichment_service.search_images(q, limit=limit)}
+
+
+# ---------------------------------------------------------------------------
+# Exercises (Curated & Custom)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/exercises")
+def list_exercises(
+    language: str | None = None,
+    genre: str | None = None,
+    q: str | None = None,
+    favorites: bool = False,
+    custom: bool = False,
+):
+    items = db.list_exercises(
+        language=language,
+        genre=genre,
+        query=q,
+        only_favorites=favorites,
+        only_custom=custom,
+    )
+    # Attach personal best summary without leaking huge LRC payload in list
+    out: list[dict[str, Any]] = []
+    for ex in items:
+        track_key = f"yt:{ex['youtube_id']}" if ex.get("youtube_id") else f"ex:{ex['id']}"
+        sessions = db.list_game_sessions(limit=1, track_key=track_key)
+        best = sessions[0] if sessions else None
+        out.append(
+            {
+                "id": ex["id"],
+                "source": ex["source"],
+                "youtube_id": ex["youtube_id"],
+                "spotify_track_id": ex["spotify_track_id"],
+                "title": ex["title"],
+                "artist": ex["artist"],
+                "language": ex["language"],
+                "genre": ex["genre"],
+                "duration_ms": ex["duration_ms"],
+                "thumbnail_url": ex["thumbnail_url"],
+                "has_lrc": bool((ex.get("synced_lrc") or "").strip()),
+                "is_curated": bool(ex["is_curated"]),
+                "is_favorite": bool(ex["is_favorite"]),
+                "play_count": int(ex["play_count"]),
+                "best_score": int(best["score"]) if best else 0,
+                "best_grade": str(best["grade"]) if best else None,
+            }
+        )
+    return {"exercises": out}
+
+
+@app.get("/api/exercises/{exercise_id}")
+def get_exercise(exercise_id: int):
+    ex = db.get_exercise(exercise_id)
+    if not ex:
+        raise HTTPException(status_code=404, detail="Alıştırma bulunamadı.")
+    parsed = lrc_service.parse_lrc(ex.get("synced_lrc") or "")
+    lines = lrc_service.build_lines(parsed, int(ex.get("duration_ms") or 0)) if parsed else []
+    return {**ex, "is_curated": bool(ex["is_curated"]), "is_favorite": bool(ex["is_favorite"]), "lines": lines}
+
+
+@app.post("/api/exercises", status_code=201)
+def create_exercise(body: ExerciseBody):
+    try:
+        ex = exercise_service.save_custom_exercise(
+            title=body.title,
+            artist=body.artist,
+            synced_lrc=body.synced_lrc,
+            youtube_url_or_id=body.youtube_url,
+            spotify_track_id=body.spotify_track_id,
+            language=body.language,
+            genre=body.genre,
+            duration_ms=body.duration_ms,
+        )
+        return ex
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.put("/api/exercises/{exercise_id}")
+def update_exercise(exercise_id: int, body: ExerciseBody):
+    try:
+        return exercise_service.save_custom_exercise(
+            title=body.title,
+            artist=body.artist,
+            synced_lrc=body.synced_lrc,
+            youtube_url_or_id=body.youtube_url,
+            spotify_track_id=body.spotify_track_id,
+            language=body.language,
+            genre=body.genre,
+            duration_ms=body.duration_ms,
+            exercise_id=exercise_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/api/exercises/{exercise_id}/favorite")
+def favorite_exercise(exercise_id: int):
+    try:
+        return exercise_service.toggle_favorite(exercise_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/exercises/{exercise_id}")
+def delete_exercise(exercise_id: int):
+    if not db.delete_exercise(exercise_id):
+        raise HTTPException(status_code=404, detail="Alıştırma bulunamadı.")
+    return {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# Game Sessions & Profile
+# ---------------------------------------------------------------------------
+
+@app.post("/api/sessions", status_code=201)
+def create_session(body: SessionBody):
+    result = exercise_service.record_session(
+        exercise_id=body.exercise_id,
+        source=body.source,
+        track_key=body.track_key,
+        title=body.title,
+        artist=body.artist,
+        language=body.language,
+        mode=body.mode,
+        difficulty=body.difficulty,
+        game_style=body.game_style,
+        hits=body.hits,
+        mistakes=body.mistakes,
+        skips=body.skips,
+        total_gaps=body.total_gaps,
+        max_combo=body.max_combo,
+        score=body.score,
+        speed_bonus=body.speed_bonus,
+        completed=body.completed,
+    )
+    return {**result, "profile": exercise_service.get_profile_stats()}
+
+
+@app.get("/api/sessions")
+def list_sessions(limit: int = Query(30, ge=1, le=200), track_key: str | None = None):
+    return {"sessions": db.list_game_sessions(limit=limit, track_key=track_key)}
+
+
+@app.get("/api/profile")
+def get_profile():
+    return {
+        "profile": exercise_service.get_profile_stats(),
+        "recent_sessions": db.list_game_sessions(limit=15),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Flashcard Decks & Spaced Repetition Review
+# ---------------------------------------------------------------------------
+
+@app.get("/api/decks")
+def list_decks():
+    return flashcard_service.list_decks()
+
+
+@app.post("/api/decks", status_code=201)
+def create_deck(body: DeckCreateBody):
+    try:
+        return flashcard_service.create_deck(body.name)
+    except flashcard_service.DuplicateDeck as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.patch("/api/decks/{deck_id}")
+def rename_deck(deck_id: int, body: DeckCreateBody):
+    try:
+        return flashcard_service.rename_deck(deck_id, body.name)
+    except flashcard_service.DuplicateDeck as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except flashcard_service.NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.delete("/api/decks/{deck_id}")
+def delete_deck(deck_id: int):
+    try:
+        flashcard_service.delete_deck(deck_id)
+        return {"status": "ok"}
+    except flashcard_service.NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/decks/{deck_id}/cards")
+def list_cards(deck_id: int):
+    try:
+        return flashcard_service.list_cards(deck_id)
+    except flashcard_service.NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/decks/{deck_id}/cards", status_code=201)
+def add_card(deck_id: int, body: CardCreateBody, background_tasks: BackgroundTasks):
+    try:
+        card = flashcard_service.add_card(
+            deck_id,
+            body.word,
+            body.sentence,
+            body.meaning,
+            details=body.details,
+            examples=body.examples,
+            image_url=body.image_url,
+        )
+        if body.auto_enrich and (not body.details or not body.image_url):
+            background_tasks.add_task(enrichment_service.enrich_card, int(card["id"]))
+        return card
+    except flashcard_service.DuplicateCard as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except flashcard_service.NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.patch("/api/cards/{card_id}")
+def update_card(card_id: int, body: CardUpdateBody):
+    try:
+        return flashcard_service.update_card(
+            card_id,
+            word=body.word,
+            sentence=body.sentence,
+            meaning=body.meaning,
+            details=body.details,
+            examples=body.examples,
+            image_url=body.image_url,
+        )
+    except flashcard_service.DuplicateCard as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except flashcard_service.NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/api/cards/{card_id}/enrich")
+def enrich_existing_card(card_id: int, body: EnrichCardBody | None = None):
+    try:
+        overwrite = bool(body.overwrite_meaning) if body else False
+        return enrichment_service.enrich_card(card_id, overwrite_meaning=overwrite)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/cards/{card_id}")
+def delete_card(card_id: int):
+    try:
+        flashcard_service.delete_card(card_id)
+        return {"status": "ok"}
+    except flashcard_service.NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/cards/saved-index")
+def get_saved_words_index():
+    """Return all saved words keyed by normalized form for live lyric highlighting & encounter alerts."""
+    rows = db.list_all_cards()
+    index: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        wn = str(row.get("word_norm") or "").strip()
+        if not wn:
+            continue
+        deck_name = str(row.get("deck_name") or "")
+        if wn not in index:
+            index[wn] = {
+                "word": str(row.get("word") or ""),
+                "meaning": str(row.get("meaning") or ""),
+                "sentence": str(row.get("sentence") or ""),
+                "box": int(row.get("box") or 0),
+                "decks": [deck_name] if deck_name else [],
+            }
+        else:
+            entry = index[wn]
+            if not entry["meaning"] and row.get("meaning"):
+                entry["meaning"] = str(row["meaning"])
+            if deck_name and deck_name not in entry["decks"]:
+                entry["decks"].append(deck_name)
+            entry["box"] = max(entry["box"], int(row.get("box") or 0))
+    return {"count": len(index), "words": index}
+
+
+@app.post("/api/cards/capture", status_code=201)
+def capture_card(body: CaptureBody, background_tasks: BackgroundTasks):
+    try:
+        res = flashcard_service.capture(
+            artist=body.artist,
+            title=body.title,
+            word=body.word,
+            sentence=body.sentence,
+            meaning=body.meaning,
+            details=body.details,
+            examples=body.examples,
+            image_url=body.image_url,
+            spotify_track_id=body.spotify_track_id,
+            spotify_playlist_id=body.spotify_playlist_id,
+        )
+        if body.auto_enrich and (not body.details or not body.image_url) and res.get("card", {}).get("id"):
+            background_tasks.add_task(enrichment_service.enrich_card, int(res["card"]["id"]))
+        return res
+    except flashcard_service.DuplicateCard as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/api/decks/{deck_id}/review")
+def review_deck(deck_id: int):
+    try:
+        return flashcard_service.get_review_queue(deck_id)
+    except flashcard_service.NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/cards/{card_id}/rate")
+def rate_card(card_id: int, body: RateBody):
+    try:
+        return flashcard_service.rate(card_id, body.rating)
+    except flashcard_service.NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
