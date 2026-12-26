@@ -43,8 +43,10 @@ export class MediaController {
     this.ytPlayer = null;
     this.ytReady = false;
     this.pendingVideoId = null;
+    this.pendingAutoplay = true;
     this.currentVideoId = null;
     this.playbackRate = 1.0;
+    this.ytPendingSeek = null; // { targetMs, expiresAt }
 
     // Spotify state
     this.spotifyAnchor = { progressMs: 0, at: performance.now() };
@@ -52,8 +54,14 @@ export class MediaController {
     this.spotifyControlAllowed = true;
     this.spotifyPollTimer = null;
     this.spotifyNextPollAt = 0;
+    this.spotifySuppressPollUntil = 0;
+    this.spotifyCommandSeq = 0;
     this.spotifyPollingActive = false;
     this.lastSpotifyError = null;
+  }
+
+  resetSpotifyControl() {
+    this.spotifyControlAllowed = true;
   }
 
   setSource(source) {
@@ -65,6 +73,7 @@ export class MediaController {
     }
     this.source = source;
     this.isPlaying = false;
+    this.ytPendingSeek = null;
 
     const ytStage = document.getElementById("youtube-stage");
     const spStage = document.getElementById("spotify-stage");
@@ -74,6 +83,7 @@ export class MediaController {
     if (speedSel) speedSel.classList.toggle("hidden", source !== "youtube");
 
     if (source === "spotify") {
+      this.spotifyControlAllowed = true;
       this.startSpotifyPolling();
     } else {
       this.stopSpotifyPolling();
@@ -85,6 +95,9 @@ export class MediaController {
   loadYouTube(videoId, { autoplay = true } = {}) {
     this.setSource("youtube");
     this.currentVideoId = videoId;
+    this.pendingVideoId = videoId;
+    this.pendingAutoplay = autoplay;
+    this.ytPendingSeek = null;
     this.hideYouTubeError();
 
     if (this.ytPlayer && this.ytReady) {
@@ -101,17 +114,18 @@ export class MediaController {
       return;
     }
 
-    this.pendingVideoId = videoId;
     whenYouTubeReady(() => {
       if (this.ytPlayer) return;
       const host = document.getElementById("yt-player-host");
       if (!host) return;
+      const initialVideoId = this.pendingVideoId || videoId;
+      const initialAutoplay = this.pendingAutoplay;
       this.ytPlayer = new window.YT.Player(host, {
         width: "100%",
         height: "100%",
-        videoId: this.pendingVideoId || videoId,
+        videoId: initialVideoId,
         playerVars: {
-          autoplay: autoplay ? 1 : 0,
+          autoplay: initialAutoplay ? 1 : 0,
           rel: 0,
           modestbranding: 1,
           playsinline: 1,
@@ -125,8 +139,12 @@ export class MediaController {
             } catch (_e) {}
             const dur = Math.round((ev.target.getDuration?.() || 0) * 1000);
             if (dur > 0) this.durationMs = dur;
-            if (this.pendingVideoId && this.pendingVideoId !== videoId) {
-              ev.target.loadVideoById(this.pendingVideoId);
+            if (this.pendingVideoId && this.pendingVideoId !== initialVideoId) {
+              if (this.pendingAutoplay) {
+                ev.target.loadVideoById(this.pendingVideoId);
+              } else {
+                ev.target.cueVideoById(this.pendingVideoId);
+              }
             }
           },
           onStateChange: (ev) => {
@@ -186,7 +204,8 @@ export class MediaController {
     this._pollSpotify();
     this.spotifyPollTimer = window.setInterval(() => {
       if (!this.spotifyPollingActive || this.source !== "spotify") return;
-      if (performance.now() < this.spotifyNextPollAt) return;
+      const now = performance.now();
+      if (now < this.spotifyNextPollAt || now < this.spotifySuppressPollUntil) return;
       this._pollSpotify();
     }, 2000);
   }
@@ -200,8 +219,10 @@ export class MediaController {
   }
 
   async _pollSpotify() {
+    const seqAtStart = this.spotifyCommandSeq;
     try {
       const data = await apiFetch("/api/playback");
+      if (this.source !== "spotify") return;
       if (data.status === "rate_limited") {
         const retrySec = Number(data.retry_after || 5);
         this.spotifyNextPollAt = performance.now() + retrySec * 1000;
@@ -211,6 +232,9 @@ export class MediaController {
       }
 
       if (data.status !== "ok") {
+        if (seqAtStart !== this.spotifyCommandSeq || performance.now() < this.spotifySuppressPollUntil) {
+          return;
+        }
         this.isPlaying = false;
         this.lastSpotifyError = data.status;
         showStatus(data.message || "Spotify durumu alınamadı.", data.status === "auth_expired" ? "error" : "info");
@@ -223,6 +247,11 @@ export class MediaController {
       if (this.lastSpotifyError) {
         clearStatus();
         this.lastSpotifyError = null;
+      }
+
+      // Discard stale poll snapshots that started before a user play/pause/seek/stop command
+      if (seqAtStart !== this.spotifyCommandSeq || performance.now() < this.spotifySuppressPollUntil) {
+        return;
       }
 
       this.isPlaying = Boolean(data.is_playing);
@@ -241,6 +270,7 @@ export class MediaController {
         this.callbacks.onSpotifyPlayback(data, trackChanged);
       }
     } catch (err) {
+      if (seqAtStart !== this.spotifyCommandSeq) return;
       this.isPlaying = false;
       this.lastSpotifyError = "offline";
       showStatus(err.message || "Spotify bağlantısı kurulamadı.", "error");
@@ -252,9 +282,20 @@ export class MediaController {
   getPositionMs() {
     if (this.source === "youtube") {
       if (this.ytPlayer && this.ytReady && typeof this.ytPlayer.getCurrentTime === "function") {
-        return Math.max(0, Math.round(this.ytPlayer.getCurrentTime() * 1000));
+        const rawMs = Math.max(0, Math.round(this.ytPlayer.getCurrentTime() * 1000));
+        if (this.ytPendingSeek) {
+          if (
+            performance.now() > this.ytPendingSeek.expiresAt ||
+            Math.abs(rawMs - this.ytPendingSeek.targetMs) <= 1500
+          ) {
+            this.ytPendingSeek = null;
+          } else {
+            return this.ytPendingSeek.targetMs;
+          }
+        }
+        return rawMs;
       }
-      return 0;
+      return this.ytPendingSeek ? this.ytPendingSeek.targetMs : 0;
     }
     if (!this.isPlaying) {
       return this.spotifyAnchor.progressMs;
@@ -275,72 +316,214 @@ export class MediaController {
   async play() {
     if (this.source === "youtube") {
       if (this.ytPlayer && this.ytReady) {
-        this.ytPlayer.playVideo();
-        this.isPlaying = true;
+        try {
+          this.ytPlayer.playVideo();
+          this.isPlaying = true;
+          if (this.callbacks.onStateChange) {
+            this.callbacks.onStateChange({ isPlaying: true, ended: false });
+          }
+        } catch (_e) {}
       }
       return { status: "ok" };
     }
-    if (!this.spotifyControlAllowed) return { status: "control_forbidden" };
-    const res = await apiFetch("/api/playback/play", { method: "POST" });
-    if (res.status === "control_forbidden") {
-      this.spotifyControlAllowed = false;
-      showStatus(res.message, "warning");
-    } else if (res.status === "ok") {
-      this.isPlaying = true;
-      this.spotifyAnchor.at = performance.now();
+    if (!this.spotifyControlAllowed) {
+      return {
+        status: "control_forbidden",
+        message: "Spotify hesabınız uzaktan oynatma kontrolünü desteklemiyor (Premium gerekir).",
+      };
     }
-    return res;
+    const prevPlaying = this.isPlaying;
+    const prevAnchor = { ...this.spotifyAnchor };
+    const seq = ++this.spotifyCommandSeq;
+    this.spotifySuppressPollUntil = performance.now() + 1400;
+    this.isPlaying = true;
+    this.spotifyAnchor = { progressMs: prevAnchor.progressMs, at: performance.now() };
+    try {
+      const res = await apiFetch("/api/playback/play", { method: "POST" });
+      if (seq !== this.spotifyCommandSeq) return res;
+      if (res.status === "control_forbidden") {
+        this.spotifyControlAllowed = false;
+        this.isPlaying = prevPlaying;
+        this.spotifyAnchor = prevAnchor;
+        showStatus(res.message, "warning");
+      } else if (res.status === "ok") {
+        this.isPlaying = true;
+        this.spotifyAnchor.at = performance.now();
+      } else {
+        this.isPlaying = prevPlaying;
+        this.spotifyAnchor = prevAnchor;
+      }
+      return res;
+    } catch (err) {
+      if (seq === this.spotifyCommandSeq) {
+        this.isPlaying = prevPlaying;
+        this.spotifyAnchor = prevAnchor;
+      }
+      return { status: "error", message: err?.message || "Spotify oynatma hatası." };
+    }
   }
 
   async pause() {
     if (this.source === "youtube") {
       if (this.ytPlayer && this.ytReady) {
-        this.ytPlayer.pauseVideo();
-        this.isPlaying = false;
+        try {
+          this.ytPlayer.pauseVideo();
+          this.isPlaying = false;
+          if (this.callbacks.onStateChange) {
+            this.callbacks.onStateChange({ isPlaying: false, ended: false });
+          }
+        } catch (_e) {}
       }
       return { status: "ok" };
     }
-    if (!this.spotifyControlAllowed) return { status: "control_forbidden" };
-    const res = await apiFetch("/api/playback/pause", { method: "POST" });
-    if (res.status === "control_forbidden") {
-      this.spotifyControlAllowed = false;
-      showStatus(res.message, "warning");
-    } else if (res.status === "ok") {
-      this.spotifyAnchor.progressMs = this.getPositionMs();
-      this.spotifyAnchor.at = performance.now();
-      this.isPlaying = false;
+    if (!this.spotifyControlAllowed) {
+      return {
+        status: "control_forbidden",
+        message: "Spotify hesabınız uzaktan oynatma kontrolünü desteklemiyor (Premium gerekir).",
+      };
     }
-    return res;
+    const prevPlaying = this.isPlaying;
+    const prevAnchor = { ...this.spotifyAnchor };
+    const frozenPos = this.getPositionMs();
+    const seq = ++this.spotifyCommandSeq;
+    this.spotifySuppressPollUntil = performance.now() + 1400;
+    this.spotifyAnchor = { progressMs: frozenPos, at: performance.now() };
+    this.isPlaying = false;
+    try {
+      const res = await apiFetch("/api/playback/pause", { method: "POST" });
+      if (seq !== this.spotifyCommandSeq) return res;
+      if (res.status === "control_forbidden") {
+        this.spotifyControlAllowed = false;
+        this.isPlaying = prevPlaying;
+        this.spotifyAnchor = prevAnchor;
+        showStatus(res.message, "warning");
+      } else if (res.status !== "ok") {
+        this.isPlaying = prevPlaying;
+        this.spotifyAnchor = prevAnchor;
+      }
+      return res;
+    } catch (err) {
+      if (seq === this.spotifyCommandSeq) {
+        this.isPlaying = prevPlaying;
+        this.spotifyAnchor = prevAnchor;
+      }
+      return { status: "error", message: err?.message || "Spotify duraklatma hatası." };
+    }
   }
 
   async seek(positionMs, { ensurePlaying = false } = {}) {
     const target = Math.max(0, Math.round(positionMs));
     if (this.source === "youtube") {
       if (this.ytPlayer && this.ytReady) {
-        this.ytPlayer.seekTo(target / 1000, true);
-        if (ensurePlaying) {
-          this.ytPlayer.playVideo();
-          this.isPlaying = true;
-        }
+        try {
+          this.ytPendingSeek = { targetMs: target, expiresAt: performance.now() + 1000 };
+          this.ytPlayer.seekTo(target / 1000, true);
+          if (ensurePlaying) {
+            this.ytPlayer.playVideo();
+            this.isPlaying = true;
+          }
+        } catch (_e) {}
       }
       return { status: "ok" };
     }
-    if (!this.spotifyControlAllowed) return { status: "control_forbidden" };
-    const res = await apiFetch("/api/playback/seek", {
-      method: "POST",
-      body: { position_ms: target },
-    });
-    if (res.status === "control_forbidden") {
-      this.spotifyControlAllowed = false;
-      showStatus(res.message, "warning");
-      return res;
+    if (!this.spotifyControlAllowed) {
+      return {
+        status: "control_forbidden",
+        message: "Spotify hesabınız uzaktan oynatma kontrolünü desteklemiyor (Premium gerekir).",
+      };
     }
-    if (res.status === "ok") {
-      this.spotifyAnchor = { progressMs: target, at: performance.now() };
-      if (ensurePlaying && !this.isPlaying) {
-        await this.play();
+    const wasPlaying = this.isPlaying;
+    const prevAnchor = { ...this.spotifyAnchor };
+    const seq = ++this.spotifyCommandSeq;
+    this.spotifySuppressPollUntil = performance.now() + 1800;
+    this.spotifyAnchor = { progressMs: target, at: performance.now() };
+    if (ensurePlaying) {
+      this.isPlaying = true;
+    }
+    try {
+      const res = await apiFetch("/api/playback/seek", {
+        method: "POST",
+        body: { position_ms: target },
+      });
+      if (seq !== this.spotifyCommandSeq) return res;
+      if (res.status === "control_forbidden") {
+        this.spotifyControlAllowed = false;
+        this.spotifyAnchor = prevAnchor;
+        this.isPlaying = wasPlaying;
+        showStatus(res.message, "warning");
+        return res;
       }
+      if (res.status === "ok") {
+        this.spotifyAnchor = { progressMs: target, at: performance.now() };
+        if (ensurePlaying && !wasPlaying) {
+          const playRes = await apiFetch("/api/playback/play", { method: "POST" });
+          if (seq !== this.spotifyCommandSeq) return playRes;
+          if (playRes.status === "ok") {
+            this.isPlaying = true;
+            this.spotifyAnchor = { progressMs: target, at: performance.now() };
+          } else {
+            this.isPlaying = false;
+            return playRes;
+          }
+        }
+        return res;
+      }
+      this.spotifyAnchor = prevAnchor;
+      this.isPlaying = wasPlaying;
+      return res;
+    } catch (err) {
+      if (seq === this.spotifyCommandSeq) {
+        this.spotifyAnchor = prevAnchor;
+        this.isPlaying = wasPlaying;
+      }
+      return { status: "error", message: err?.message || "Spotify konum değiştirme hatası." };
     }
-    return res;
+  }
+
+  async stop() {
+    if (this.source === "youtube") {
+      if (this.ytPlayer && this.ytReady) {
+        try {
+          this.ytPlayer.pauseVideo();
+          this.ytPlayer.seekTo(0, true);
+          this.ytPendingSeek = { targetMs: 0, expiresAt: performance.now() + 1000 };
+          this.isPlaying = false;
+          if (this.callbacks.onStateChange) {
+            this.callbacks.onStateChange({ isPlaying: false, ended: false });
+          }
+        } catch (_e) {}
+      }
+      return { status: "ok" };
+    }
+    if (!this.spotifyControlAllowed) {
+      return {
+        status: "control_forbidden",
+        message: "Spotify hesabınız uzaktan oynatma kontrolünü desteklemiyor (Premium gerekir).",
+      };
+    }
+    const seq = ++this.spotifyCommandSeq;
+    this.spotifySuppressPollUntil = performance.now() + 1800;
+    this.isPlaying = false;
+    this.spotifyAnchor = { progressMs: 0, at: performance.now() };
+    try {
+      const pauseRes = await apiFetch("/api/playback/pause", { method: "POST" });
+      if (seq !== this.spotifyCommandSeq) return pauseRes;
+      if (pauseRes.status === "control_forbidden") {
+        this.spotifyControlAllowed = false;
+        showStatus(pauseRes.message, "warning");
+        return pauseRes;
+      }
+      const seekRes = await apiFetch("/api/playback/seek", {
+        method: "POST",
+        body: { position_ms: 0 },
+      });
+      if (seq === this.spotifyCommandSeq) {
+        this.isPlaying = false;
+        this.spotifyAnchor = { progressMs: 0, at: performance.now() };
+      }
+      return seekRes.status === "ok" ? seekRes : pauseRes;
+    } catch (err) {
+      return { status: "error", message: err?.message || "Spotify durdurma hatası." };
+    }
   }
 }

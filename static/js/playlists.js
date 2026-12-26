@@ -25,6 +25,7 @@ export class PlaylistsView {
     this.filterText = "";
     this.trackFilterText = "";
     this.syncing = false;
+    this.addingWord = false;
 
     this._bindEvents();
   }
@@ -90,7 +91,7 @@ export class PlaylistsView {
 
     document.getElementById("pl-add-word-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      if (!this.selectedPlaylistId) return;
+      if (!this.selectedPlaylistId || this.addingWord) return;
       const wordEl = document.getElementById("pl-word-input");
       const meaningEl = document.getElementById("pl-meaning-input");
       const sentEl = document.getElementById("pl-sentence-input");
@@ -99,6 +100,9 @@ export class PlaylistsView {
 
       const word = wordEl.value.trim();
       if (!word) return;
+      const submitBtn = ev.currentTarget?.querySelector('button[type="submit"]');
+      this.addingWord = true;
+      if (submitBtn) submitBtn.disabled = true;
       try {
         const res = await apiFetch(`/api/spotify/playlists/${encodeURIComponent(this.selectedPlaylistId)}/words`, {
           method: "POST",
@@ -125,6 +129,9 @@ export class PlaylistsView {
         }, 3200);
       } catch (err) {
         showToast(err.message || "Kelime kaydedilemedi.", err.status === 409 ? "info" : "error");
+      } finally {
+        this.addingWord = false;
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
   }

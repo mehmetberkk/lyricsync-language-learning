@@ -50,6 +50,10 @@ export class GameEngine {
     // Auto-pause & Arcade state
     this.pausedByApp = false;
     this.waitingLineIdx = -1;
+    this.bypassAutoPauseLineIdx = -1;
+    this.togglingPlayback = false;
+    this.finishingSession = false;
+    this.capturingWord = false;
     this.arcadeLife = 100; // 0..100
     this.arcadeGameOver = false;
     this.lastTickAt = performance.now();
@@ -76,15 +80,97 @@ export class GameEngine {
   }
 
   async togglePlayPause() {
+    if (!this.track || this.togglingPlayback) return;
+    this.togglingPlayback = true;
+    try {
+      let res;
+      if (this.player.isPlaying) {
+        this.pausedByApp = false;
+        this.waitingLineIdx = -1;
+        this._hideWaitingPill();
+        res = await this.player.pause();
+      } else {
+        if (this.pausedByApp && this.waitingLineIdx >= 0) {
+          // User explicitly chose to resume past the line-end auto-pause
+          this.bypassAutoPauseLineIdx = this.waitingLineIdx;
+        }
+        this.pausedByApp = false;
+        this.waitingLineIdx = -1;
+        this._hideWaitingPill();
+        if (this.activeLineIdx >= 0) {
+          this._highlightActiveLine(this.activeLineIdx, false);
+        }
+        res = await this.player.play();
+      }
+      if (res && res.status !== "ok" && res.message) {
+        showToast(res.message, "warning", 4000);
+      }
+    } finally {
+      this.togglingPlayback = false;
+      this._updatePlayPauseLabel();
+    }
+  }
+
+  async stopSong() {
     if (!this.track) return;
-    if (this.player.isPlaying) {
-      this.pausedByApp = false;
-      await this.player.pause();
-    } else {
-      this.pausedByApp = false;
-      this.waitingLineIdx = -1;
-      this._hideWaitingPill();
-      await this.player.play();
+    this.pausedByApp = false;
+    this.waitingLineIdx = -1;
+    this.bypassAutoPauseLineIdx = -1;
+    this._hideWaitingPill();
+    this.popover?.hide();
+
+    const res = await this.player.stop();
+    if (res && res.status !== "ok" && res.message) {
+      showToast(res.message, "warning", 4000);
+    }
+
+    if (this.lines.length) {
+      this.activeLineIdx = 0;
+      this._highlightActiveLine(0, false);
+      if (this.getSettings().mode !== "karaoke") {
+        this._selectFirstUnfinishedBlank(0);
+        this._renderChoicePanel();
+      }
+    }
+    const timeEl = document.getElementById("time-current");
+    if (timeEl) timeEl.textContent = formatTime(0);
+    const slider = document.getElementById("media-seek-slider");
+    if (slider) slider.value = "0";
+    this._updatePlayPauseLabel();
+    const syncLabel = document.getElementById("sync-status-label");
+    if (syncLabel && !this.player.isPlaying) syncLabel.textContent = "Durduruldu";
+  }
+
+  async seekToLine(lineIdx, { blankWordIdx = null, ensurePlaying = true } = {}) {
+    const targetLine = this.lines[lineIdx];
+    if (!targetLine) return;
+
+    this.pausedByApp = false;
+    this.waitingLineIdx = -1;
+    this.bypassAutoPauseLineIdx = -1;
+    this._hideWaitingPill();
+    this.popover?.hide();
+
+    this.activeLineIdx = lineIdx;
+    this._highlightActiveLine(lineIdx, false);
+    this._checkLineSavedEncounters(lineIdx);
+
+    const isKaraoke = this.getSettings().mode === "karaoke";
+    if (!isKaraoke) {
+      const targetWord = blankWordIdx !== null ? this.prepared[lineIdx]?.words[blankWordIdx] : null;
+      if (targetWord && targetWord.masked && !targetWord.solved) {
+        this.activeBlank = { lineIdx, wordIdx: blankWordIdx };
+        this.blankShownAt = performance.now();
+        this._syncActiveBlankClasses();
+      } else {
+        this._selectFirstUnfinishedBlank(lineIdx);
+      }
+      this._renderChoicePanel();
+    }
+
+    const res = await this.player.seek(targetLine.start_ms, { ensurePlaying });
+    if (res && res.status !== "ok" && res.message) {
+      showToast(res.message, "warning", 4000);
     }
     this._updatePlayPauseLabel();
   }
@@ -102,15 +188,30 @@ export class GameEngine {
     });
 
     document.getElementById("btn-play-pause")?.addEventListener("click", () => this.togglePlayPause());
+    document.getElementById("btn-stop-song")?.addEventListener("click", () => this.stopSong());
     document.getElementById("saved-encounter-close")?.addEventListener("click", () => {
       document.getElementById("saved-encounter-bar")?.classList.add("hidden");
     });
 
-    document.getElementById("btn-rewind-5")?.addEventListener("click", () => {
+    document.getElementById("btn-rewind-5")?.addEventListener("click", async () => {
       const pos = Math.max(0, this.player.getPositionMs() - 5000);
       this.pausedByApp = false;
       this.waitingLineIdx = -1;
-      this.player.seek(pos, { ensurePlaying: true });
+      this.bypassAutoPauseLineIdx = -1;
+      this._hideWaitingPill();
+      const idx = findLineIndex(this.lines, pos);
+      if (idx >= 0) {
+        this.activeLineIdx = idx;
+        this._highlightActiveLine(idx, false);
+        if (this.getSettings().mode !== "karaoke") {
+          this._selectFirstUnfinishedBlank(idx);
+          this._renderChoicePanel();
+        }
+      }
+      const res = await this.player.seek(pos, { ensurePlaying: true });
+      if (res && res.status !== "ok" && res.message) {
+        showToast(res.message, "warning", 4000);
+      }
     });
 
     const slider = document.getElementById("media-seek-slider");
@@ -121,13 +222,27 @@ export class GameEngine {
         const target = Math.round((Number(slider.value) / 1000) * dur);
         document.getElementById("time-current").textContent = formatTime(target);
       });
-      slider.addEventListener("change", () => {
+      slider.addEventListener("change", async () => {
         this.seekingByUser = false;
         const dur = this.player.getDurationMs() || this.track?.durationMs || 0;
         const target = Math.round((Number(slider.value) / 1000) * dur);
         this.pausedByApp = false;
         this.waitingLineIdx = -1;
-        this.player.seek(target);
+        this.bypassAutoPauseLineIdx = -1;
+        this._hideWaitingPill();
+        const idx = findLineIndex(this.lines, target);
+        if (idx >= 0) {
+          this.activeLineIdx = idx;
+          this._highlightActiveLine(idx, false);
+          if (this.getSettings().mode !== "karaoke") {
+            this._selectFirstUnfinishedBlank(idx);
+            this._renderChoicePanel();
+          }
+        }
+        const res = await this.player.seek(target);
+        if (res && res.status !== "ok" && res.message) {
+          showToast(res.message, "warning", 4000);
+        }
       });
     }
 
@@ -156,6 +271,20 @@ export class GameEngine {
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (!document.getElementById("settings-modal")?.classList.contains("hidden")) return;
       if (!document.getElementById("summary-modal")?.classList.contains("hidden")) return;
+
+      const popoverOpen = Boolean(this.popover?.isOpen?.());
+
+      // When word dictionary popover is open, allow Space (play/pause) but let the popover handle Enter / Ctrl+S / Esc
+      if (popoverOpen) {
+        if ((ev.code === "Space" || ev.key === " ") && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+          ev.preventDefault();
+          if (document.activeElement && document.activeElement.tagName === "BUTTON") {
+            document.activeElement.blur();
+          }
+          this.togglePlayPause();
+        }
+        return;
+      }
 
       // Ctrl+S -> Capture active word as flashcard
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
@@ -280,8 +409,10 @@ export class GameEngine {
     this.skips = 0;
     this.speedBonus = 0;
     this.sessionSaved = false;
+    this.finishingSession = false;
     this.pausedByApp = false;
     this.waitingLineIdx = -1;
+    this.bypassAutoPauseLineIdx = -1;
     this.arcadeLife = 100;
     this.arcadeGameOver = false;
     this.blankShownAt = performance.now();
@@ -349,6 +480,8 @@ export class GameEngine {
         const curLine = this.lines[this.activeLineIdx];
         if (
           this.player.isPlaying &&
+          this.activeLineIdx !== this.bypassAutoPauseLineIdx &&
+          posMs > curLine.start_ms + 120 &&
           posMs >= curLine.end_ms - 80 &&
           this._hasUnfinishedBlanks(this.activeLineIdx)
         ) {
@@ -365,6 +498,7 @@ export class GameEngine {
       const idx = findLineIndex(this.lines, posMs);
       if (idx !== -1 && idx !== this.activeLineIdx) {
         this.activeLineIdx = idx;
+        this.bypassAutoPauseLineIdx = -1;
         this._highlightActiveLine(idx, false);
         this._checkLineSavedEncounters(idx);
         if (!isKaraoke) {
@@ -549,13 +683,14 @@ export class GameEngine {
     const targetMs = Math.max(0, line.start_ms - 400);
     this.pausedByApp = false;
     this.waitingLineIdx = -1;
+    this.bypassAutoPauseLineIdx = -1;
     this._hideWaitingPill();
     this._highlightActiveLine(idx, false);
     this.player.seek(targetMs, { ensurePlaying: true });
   }
 
   async captureActiveWord() {
-    if (!this.track || !this.lines.length) return;
+    if (!this.track || !this.lines.length || this.capturingWord) return;
     const lineIdx = this.activeBlank ? this.activeBlank.lineIdx : this.activeLineIdx;
     if (lineIdx < 0 || lineIdx >= this.lines.length) return;
     const pl = this.prepared[lineIdx];
@@ -569,6 +704,9 @@ export class GameEngine {
     wordText = cleanWord(wordText);
     if (!wordText) return;
 
+    this.capturingWord = true;
+    const btn = document.getElementById("btn-capture-active");
+    if (btn) btn.disabled = true;
     try {
       const res = await apiFetch("/api/cards/capture", {
         method: "POST",
@@ -588,21 +726,36 @@ export class GameEngine {
         ? `"${wordText}" kaydedildi (yeni deste: ${res.deck.name})${syncSuffix}`
         : `"${wordText}" şarkı destesine eklendi${syncSuffix}`;
       showToast(msg, "success", 3800);
-      if (this.onDeckChanged) this.onDeckChanged();
+      if (this.onDeckChanged) this.onDeckChanged(res);
     } catch (err) {
       showToast(err.message || "Kart eklenemedi.", err.status === 409 ? "info" : "error");
+    } finally {
+      this.capturingWord = false;
+      if (btn) btn.disabled = false;
     }
   }
 
   /* ---------------- Session Finish & Summary ---------------- */
 
   async finishSession(isGameOver = false) {
-    if (!this.track) return;
+    if (!this.track || this.finishingSession) return;
+    this.pausedByApp = false;
+    this.waitingLineIdx = -1;
+    this.bypassAutoPauseLineIdx = -1;
+    this._hideWaitingPill();
+    await this.player.pause();
+    this._updatePlayPauseLabel();
+
     const settings = this.getSettings();
     if (settings.mode === "karaoke") {
-      showToast("Karaoke modu tamamlandı!", "success");
+      showToast("Karaoke oturumu durduruldu.", "success");
       return;
     }
+    if (this.sessionSaved) {
+      document.getElementById("summary-modal")?.classList.remove("hidden");
+      return;
+    }
+    this.finishingSession = true;
     this.sessionSaved = true;
 
     let resData = null;
@@ -634,6 +787,8 @@ export class GameEngine {
       }
     } catch (_e) {
       // still show local summary
+    } finally {
+      this.finishingSession = false;
     }
 
     const sess = resData?.session;
@@ -677,22 +832,31 @@ export class GameEngine {
       lineDiv.dataset.lineIdx = String(lineIdx);
       if (lineIdx === this.activeLineIdx) lineDiv.classList.add("active");
 
-      lineDiv.addEventListener("click", (ev) => {
-        if (ev.target.closest(".lyric-word") || ev.target.closest(".blank-slot")) return;
-        const targetLine = this.lines[lineIdx];
-        if (!targetLine) return;
-        this.pausedByApp = false;
-        this.waitingLineIdx = -1;
-        this._hideWaitingPill();
-        this.activeLineIdx = lineIdx;
-        this._highlightActiveLine(lineIdx, false);
-        this._selectFirstUnfinishedBlank(lineIdx);
-        this._renderChoicePanel();
-        this.player.seek(targetLine.start_ms, { ensurePlaying: true });
+      const seekBtn = document.createElement("button");
+      seekBtn.type = "button";
+      seekBtn.className = "lyric-seek-btn";
+      seekBtn.title = "Bu satıra geç ve çal";
+      const startMs = this.lines[lineIdx]?.start_ms ?? 0;
+      seekBtn.innerHTML = `<span class="lyric-play-icon" aria-hidden="true">▶</span><span class="lyric-ts">${formatTime(startMs)}</span>`;
+      seekBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this.seekToLine(lineIdx);
       });
+      lineDiv.appendChild(seekBtn);
 
+      const wordsWrap = document.createElement("div");
+      wordsWrap.className = "lyric-words";
       pl.words.forEach((w, wordIdx) => {
-        lineDiv.appendChild(this._buildWordNode(lineIdx, wordIdx, w));
+        wordsWrap.appendChild(this._buildWordNode(lineIdx, wordIdx, w));
+      });
+      lineDiv.appendChild(wordsWrap);
+
+      lineDiv.addEventListener("click", (ev) => {
+        if (ev.target.closest(".blank-slot")) return;
+        // Clicking anywhere on a lyric line jumps to that line & plays (like Spotify).
+        // Clicking a word on the ALREADY active line opens the dictionary popover instead.
+        if (lineIdx === this.activeLineIdx && ev.target.closest(".lyric-word")) return;
+        this.seekToLine(lineIdx);
       });
 
       list.appendChild(lineDiv);
@@ -808,16 +972,23 @@ export class GameEngine {
       span.dataset.wordIdx = String(wordIdx);
       span.textContent = w.text;
       span.title = savedInfo
-        ? `Kayıtlı kelimen${savedInfo.meaning ? `: ${savedInfo.meaning}` : ""} — Sözlük için tıkla`
-        : "Sözlük ve kart kaydetmek için tıkla";
+        ? `Kayıtlı kelimen${savedInfo.meaning ? `: ${savedInfo.meaning}` : ""} — Satıra geçmek için tıkla, sözlük için aktif satırda veya Shift+Tıkla`
+        : "Satıra geçmek için tıkla · Sözlük/kart için aktif satırda veya Shift+Tıkla";
       span.addEventListener("click", (ev) => {
+        // Spotify-like UX: clicking an inactive line's word jumps to that line;
+        // clicking a word on the active line (or Shift/Alt+clicking any word) opens the dictionary popover.
+        if (lineIdx === this.activeLineIdx || ev.shiftKey || ev.altKey) {
+          ev.stopPropagation();
+          this.popover.open({
+            word: w.text,
+            sentence: this.lines[lineIdx]?.text || "",
+            anchorEl: span,
+            sourceLang: this.track?.language || "en",
+          });
+          return;
+        }
         ev.stopPropagation();
-        this.popover.open({
-          word: w.text,
-          sentence: this.lines[lineIdx]?.text || "",
-          anchorEl: span,
-          sourceLang: this.track?.language || "en",
-        });
+        this.seekToLine(lineIdx);
       });
       return span;
     }
@@ -846,6 +1017,10 @@ export class GameEngine {
 
     slot.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      if (lineIdx !== this.activeLineIdx) {
+        this.seekToLine(lineIdx, { blankWordIdx: wordIdx });
+        return;
+      }
       this.activeBlank = { lineIdx, wordIdx };
       this.blankShownAt = performance.now();
       this._syncActiveBlankClasses();

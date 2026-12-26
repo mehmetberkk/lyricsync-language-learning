@@ -1,5 +1,6 @@
 /**
- * Inline Word Dictionary & Translation Popover with audio pronunciation and one-click flashcard save.
+ * Inline Word Dictionary & Translation Popover with audio pronunciation,
+ * viewport-safe positioning, and one-click / Enter / Ctrl+S flashcard save.
  */
 
 import { apiFetch, cleanWord, escapeHtml, showToast } from "./api.js";
@@ -9,12 +10,18 @@ export class WordPopover {
     this.getContext = getContext;
     this.onCardSaved = onCardSaved;
     this.el = document.getElementById("word-popover");
+    this.anchorEl = null;
     this.currentWord = "";
     this.currentSentence = "";
     this.currentAudioUrl = "";
     this.currentImageUrl = "";
     this.currentLang = "en";
+    this.saving = false;
     this._bindEvents();
+  }
+
+  isOpen() {
+    return Boolean(this.el && !this.el.classList.contains("hidden"));
   }
 
   _bindEvents() {
@@ -22,16 +29,49 @@ export class WordPopover {
     document.getElementById("pop-audio-btn")?.addEventListener("click", () => this.speak());
     document.getElementById("pop-save-card-btn")?.addEventListener("click", () => this.saveCard());
 
+    const imgEl = document.getElementById("pop-image");
+    if (imgEl) {
+      imgEl.addEventListener("load", () => {
+        if (this.isOpen()) this._reposition();
+      });
+    }
+
+    window.addEventListener("resize", () => {
+      if (this.isOpen()) this._reposition();
+    });
+
     document.addEventListener("click", (ev) => {
-      if (!this.el || this.el.classList.contains("hidden")) return;
+      if (!this.isOpen()) return;
       if (this.el.contains(ev.target)) return;
       if (ev.target.closest(".lyric-word")) return;
       this.hide();
     });
 
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && this.el && !this.el.classList.contains("hidden")) {
+      if (!this.isOpen()) return;
+
+      if (ev.key === "Escape") {
+        ev.preventDefault();
         this.hide();
+        return;
+      }
+
+      // Ctrl+S while popover is open -> save the clicked popover word directly
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.saveCard();
+        return;
+      }
+
+      // Enter while popover is open -> quick-save clicked word to deck
+      // (unless focused specifically on close or audio button)
+      if (ev.key === "Enter" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+        const activeId = document.activeElement?.id || "";
+        if (activeId === "pop-close-btn" || activeId === "pop-audio-btn") return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.saveCard();
       }
     });
   }
@@ -40,6 +80,7 @@ export class WordPopover {
     const cleaned = cleanWord(word);
     if (!cleaned || !this.el) return;
 
+    this.anchorEl = anchorEl || null;
     this.currentWord = cleaned;
     this.currentSentence = sentence || "";
     this.currentAudioUrl = "";
@@ -61,8 +102,11 @@ export class WordPopover {
     const meaningInput = document.getElementById("pop-meaning-input");
     meaningInput.value = "";
 
-    this._positionNear(anchorEl);
     this.el.classList.remove("hidden");
+    this._reposition();
+    window.requestAnimationFrame(() => {
+      if (this.isOpen()) this._reposition();
+    });
 
     // Fetch preview image in parallel (non-blocking)
     apiFetch(`/api/enrichment/images?q=${encodeURIComponent(cleaned)}&limit=2`)
@@ -74,6 +118,9 @@ export class WordPopover {
           imgEl.src = firstUrl;
           imgEl.alt = cleaned;
           imgEl.classList.remove("hidden");
+          window.requestAnimationFrame(() => {
+            if (this.isOpen()) this._reposition();
+          });
         }
       })
       .catch(() => {});
@@ -86,6 +133,7 @@ export class WordPopover {
       if (data.status === "offline") {
         document.getElementById("pop-phonetic").textContent = "Çevrimdışı";
         defsEl.innerHTML = `<li>${escapeHtml(data.message || "Sözlük bilgisi alınamadı.")}</li>`;
+        this._reposition();
         return;
       }
 
@@ -114,31 +162,60 @@ export class WordPopover {
       } else if (!data.translation) {
         defsEl.innerHTML = "<li>Tanım bulunamadı. Anlamı elle yazıp karta kaydedebilirsiniz.</li>";
       }
+      window.requestAnimationFrame(() => {
+        if (this.isOpen()) this._reposition();
+      });
     } catch (_err) {
       document.getElementById("pop-phonetic").textContent = "";
       defsEl.innerHTML = "<li>Sözlük şu an kullanılamıyor.</li>";
+      this._reposition();
     }
   }
 
-  _positionNear(anchorEl) {
-    const popW = 340;
-    const popH = 320;
-    let left = window.innerWidth / 2 - popW / 2;
-    let top = window.innerHeight / 2 - popH / 2;
-    if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
-      const rect = anchorEl.getBoundingClientRect();
-      left = Math.min(window.innerWidth - popW - 14, Math.max(14, rect.left));
-      top = rect.bottom + 10;
-      if (top + popH > window.innerHeight - 14) {
-        top = Math.max(14, rect.top - popH - 10);
+  _reposition() {
+    if (!this.el || this.el.classList.contains("hidden")) return;
+    const margin = 14;
+    const gap = 10;
+    const topSafe = 72; // Stay clear of topbar
+
+    const popRect = this.el.getBoundingClientRect();
+    const popW = Math.min(popRect.width || 340, window.innerWidth - margin * 2);
+    const maxAllowedH = Math.max(220, window.innerHeight - topSafe - margin);
+    const popH = Math.min(popRect.height || 340, maxAllowedH);
+
+    let left = (window.innerWidth - popW) / 2;
+    let top = topSafe + Math.max(0, (window.innerHeight - topSafe - margin - popH) / 2);
+
+    const anchor = this.anchorEl && this.anchorEl.isConnected ? this.anchorEl : null;
+    if (anchor && typeof anchor.getBoundingClientRect === "function") {
+      const rect = anchor.getBoundingClientRect();
+      left = Math.min(window.innerWidth - popW - margin, Math.max(margin, rect.left));
+
+      const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
+      const spaceAbove = rect.top - topSafe - gap;
+
+      if (popH <= spaceBelow) {
+        top = rect.bottom + gap;
+      } else if (popH <= spaceAbove) {
+        top = rect.top - popH - gap;
+      } else if (spaceAbove >= spaceBelow) {
+        top = Math.max(topSafe, rect.top - popH - gap);
+      } else {
+        top = Math.min(window.innerHeight - popH - margin, rect.bottom + gap);
       }
     }
+
+    // Final strict viewport clamp so the Save button is NEVER pushed off-screen
+    top = Math.min(window.innerHeight - popH - margin, Math.max(topSafe, top));
+    left = Math.min(window.innerWidth - popW - margin, Math.max(margin, left));
+
     this.el.style.left = `${Math.round(left)}px`;
     this.el.style.top = `${Math.round(top)}px`;
   }
 
   hide() {
     if (this.el) this.el.classList.add("hidden");
+    this.anchorEl = null;
   }
 
   speak() {
@@ -171,6 +248,14 @@ export class WordPopover {
   }
 
   async saveCard() {
+    if (this.saving || !this.currentWord) return;
+    this.saving = true;
+    const saveBtn = document.getElementById("pop-save-card-btn");
+    const prevHtml = saveBtn?.innerHTML || 'Detaylı + Resimli Kart Kaydet <span class="kbd">Enter</span>';
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Kaydediliyor...";
+    }
     const ctx = this.getContext();
     const meaning = document.getElementById("pop-meaning-input")?.value.trim() || "";
     try {
@@ -198,6 +283,12 @@ export class WordPopover {
       if (this.onCardSaved) this.onCardSaved(res);
     } catch (err) {
       showToast(err.message || "Kart kaydedilemedi.", err.status === 409 ? "info" : "error");
+    } finally {
+      this.saving = false;
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = prevHtml;
+      }
     }
   }
 }

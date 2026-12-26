@@ -26,6 +26,7 @@ class LyricSyncApp {
     this.hasSpotifyClientId = false;
     this.currentView = "discover";
     this.spotifyLyricsSeq = 0;
+    this.enrichRefreshTimer = null;
 
     this.player = new MediaController({
       onSpotifyPlayback: (data, trackChanged) => this._handleSpotifyPlayback(data, trackChanged),
@@ -40,11 +41,7 @@ class LyricSyncApp {
         spotifyTrackId: this.game?.track?.spotifyTrackId || "",
         spotifyPlaylistId: this.game?.track?.spotifyPlaylistId || null,
       }),
-      onCardSaved: () => {
-        this.flashcards.refreshDecks();
-        this.playlists.refresh({ keepSelection: true });
-        this.game.refreshSavedWords();
-      },
+      onCardSaved: (res) => this._refreshAfterCardSave(res),
     });
 
     this.game = new GameEngine({
@@ -52,11 +49,7 @@ class LyricSyncApp {
       popover: this.popover,
       getSettings: () => this.settings,
       onProfileUpdate: (profile) => this._updateHeaderProfile(profile),
-      onDeckChanged: () => {
-        this.flashcards.refreshDecks();
-        this.playlists.refresh({ keepSelection: true });
-        this.game.refreshSavedWords();
-      },
+      onDeckChanged: (res) => this._refreshAfterCardSave(res),
       onOpenInStudio: (track) => {
         this.studio.openWithExercise(track);
         this.switchView("studio");
@@ -138,12 +131,36 @@ class LyricSyncApp {
     document.getElementById("status-close-btn")?.addEventListener("click", () => clearStatus());
   }
 
+  _refreshAfterCardSave(res = null) {
+    const selectDeckId = res?.deck?.id ? Number(res.deck.id) : null;
+    this.flashcards.refreshDecks({ reloadCards: true, selectDeckId });
+    this.playlists.refresh({ keepSelection: true });
+    this.game.refreshSavedWords();
+
+    if (this.enrichRefreshTimer) window.clearTimeout(this.enrichRefreshTimer);
+    this.enrichRefreshTimer = window.setTimeout(() => {
+      this.flashcards.refreshDecks({ reloadCards: true });
+      this.playlists.refresh({ keepSelection: true });
+      this.game.refreshSavedWords();
+    }, 3500);
+  }
+
   switchView(viewName) {
+    const prevView = this.currentView;
     this.currentView = viewName;
+
+    // Prevent simultaneous audio between Play and Studio YouTube players
+    if (prevView === "studio" && viewName !== "studio") {
+      this.studio.pausePreview();
+    }
+    if (viewName === "studio" && this.player.source === "youtube" && this.player.isPlaying) {
+      this.player.pause();
+    }
+
     document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
     document.querySelectorAll(".view-panel").forEach((p) => p.classList.toggle("active", p.id === `view-${viewName}`));
     if (viewName === "flashcards") {
-      this.flashcards.refreshDecks();
+      this.flashcards.refreshDecks({ reloadCards: true });
     } else if (viewName === "playlists") {
       this.playlists.refresh({ keepSelection: true, clientId: this.settings.spotify_client_id || "" });
     } else if (viewName === "profile") {
@@ -252,8 +269,9 @@ class LyricSyncApp {
     });
     const speedSel = document.getElementById("playback-speed-select");
     if (speedSel && this.settings.playback_speed) {
-      speedSel.value = String(this.settings.playback_speed);
-      this.player.setSpeed(Number(this.settings.playback_speed));
+      const normalizedRate = String(Number(this.settings.playback_speed) || 1);
+      speedSel.value = normalizedRate;
+      this.player.setSpeed(Number(normalizedRate));
     }
   }
 
@@ -283,17 +301,24 @@ class LyricSyncApp {
 
     document.getElementById("settings-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      const patch = {
-        spotify_client_id: document.getElementById("set-spotify-client-id").value.trim(),
-        target_lang: document.getElementById("set-target-lang").value,
-        strict_accents: document.getElementById("set-strict-accents").value,
-      };
-      const gemKey = document.getElementById("set-gemini-api-key")?.value.trim() || "";
-      if (gemKey) patch.gemini_api_key = gemKey;
-      await this._saveSettings(patch);
-      await this._loadAuthStatus();
-      closeModal();
-      showToast("Ayarlar kaydedildi.", "success");
+      const submitBtn = ev.currentTarget?.querySelector('button[type="submit"]');
+      if (submitBtn?.disabled) return;
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const patch = {
+          spotify_client_id: document.getElementById("set-spotify-client-id").value.trim(),
+          target_lang: document.getElementById("set-target-lang").value,
+          strict_accents: document.getElementById("set-strict-accents").value,
+        };
+        const gemKey = document.getElementById("set-gemini-api-key")?.value.trim() || "";
+        if (gemKey) patch.gemini_api_key = gemKey;
+        await this._saveSettings(patch);
+        await this._loadAuthStatus();
+        closeModal();
+        showToast("Ayarlar kaydedildi.", "success");
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
     });
 
     document.getElementById("settings-spotify-logout")?.addEventListener("click", async () => {
@@ -331,6 +356,7 @@ class LyricSyncApp {
           await this._loadAuthStatus();
           if (this.spotifyConnected) {
             window.clearInterval(pollAuth);
+            this.player.resetSpotifyControl();
             showToast("Spotify bağlandı! Çalma listelerin senkronlanıyor...", "success");
             await this.playlists.syncFromSpotify(true);
             this.switchView("playlists");

@@ -346,6 +346,7 @@
               <div class="transport-row">
                 <div style="display:flex;gap:6px;">
                   <button class="btn btn-primary btn-sm" id="btn-play-pause" type="button">Oynat</button>
+                  <button class="btn btn-sm" id="btn-stop-song" type="button" title="Durdur ve başa al">Durdur</button>
                   <button class="btn btn-sm" id="btn-rewind-5" type="button">-5 sn</button>
                 </div>
                 <span class="deck-sub" id="sync-status-label">Hazır</span>
@@ -377,7 +378,8 @@
             <span><span class="kbd">Tab</span> / <span class="kbd">→</span> Kelime atla</span>
             <span><span class="kbd">Ctrl+S</span> Kart yakala</span>
             <span><span class="kbd">1–4</span> Şık seç</span>
-            <span>Kelimeye tıkla: Sözlük + Kart</span>
+            <span>Satıra tıkla: O satıra geç</span>
+            <span>Aktif kelimeye tıkla: Sözlük + Kart</span>
           </div>
         </div>
 
@@ -603,7 +605,9 @@
       <label for="pop-meaning-input">Kart anlamı (düzenlenebilir)</label>
       <input type="text" class="input" id="pop-meaning-input" placeholder="Türkçe veya İngilizce anlam yazın..." />
     </div>
-    <button class="btn btn-primary" id="pop-save-card-btn" type="button" style="width:100%;">Detaylı + Resimli Kart Kaydet</button>
+    <button class="btn btn-primary" id="pop-save-card-btn" type="button" style="width:100%;" title="Desteye kaydet (Enter veya Ctrl+S)">
+      Detaylı + Resimli Kart Kaydet <span class="kbd pop-save-kbd">Enter</span>
+    </button>
   </div>
 
   <!-- Settings Modal -->

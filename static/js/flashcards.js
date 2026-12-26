@@ -18,6 +18,8 @@ export class FlashcardsView {
     this.reviewIndex = 0;
     this.reviewRevealed = false;
     this.inReviewMode = false;
+    this.creatingDeck = false;
+    this.addingCard = false;
 
     this._bindEvents();
   }
@@ -25,26 +27,35 @@ export class FlashcardsView {
   _bindEvents() {
     document.getElementById("create-deck-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
+      if (this.creatingDeck) return;
       const input = document.getElementById("new-deck-name");
       const name = input?.value.trim() || "";
       if (!name) return;
+      const submitBtn = ev.currentTarget?.querySelector('button[type="submit"]');
+      this.creatingDeck = true;
+      if (submitBtn) submitBtn.disabled = true;
       try {
         const created = await apiFetch("/api/decks", { method: "POST", body: { name } });
         input.value = "";
         showToast(`"${created.name}" destesi oluşturuldu.`, "success");
-        await this.refreshDecks();
-        await this.selectDeck(created.id);
+        await this.refreshDecks({ reloadCards: false, selectDeckId: created.id });
       } catch (err) {
         showToast(err.message || "Deste oluşturulamadı.", "error");
+      } finally {
+        this.creatingDeck = false;
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 
     document.getElementById("add-card-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      if (!this.activeDeckId) return;
+      if (!this.activeDeckId || this.addingCard) return;
       const wordEl = document.getElementById("card-word-input");
       const meaningEl = document.getElementById("card-meaning-input");
       const sentEl = document.getElementById("card-sentence-input");
+      const submitBtn = ev.currentTarget?.querySelector('button[type="submit"]');
+      this.addingCard = true;
+      if (submitBtn) submitBtn.disabled = true;
       try {
         await apiFetch(`/api/decks/${this.activeDeckId}/cards`, {
           method: "POST",
@@ -59,14 +70,16 @@ export class FlashcardsView {
         meaningEl.value = "";
         sentEl.value = "";
         showToast("Kart eklendi (detaylı örnekler ve görsel hazırlanıyor)...", "success");
-        await this.refreshDecks();
-        await this.loadCards(this.activeDeckId);
+        await this.refreshDecks({ reloadCards: true });
         if (this.onWordsChanged) this.onWordsChanged();
         window.setTimeout(() => {
-          if (this.activeDeckId) this.loadCards(this.activeDeckId);
+          if (this.activeDeckId && !this.inReviewMode) this.loadCards(this.activeDeckId);
         }, 3200);
       } catch (err) {
         showToast(err.message || "Kart eklenemedi.", err.status === 409 ? "info" : "error");
+      } finally {
+        this.addingCard = false;
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 
@@ -123,7 +136,7 @@ export class FlashcardsView {
     });
   }
 
-  async refreshDecks() {
+  async refreshDecks({ reloadCards = true, selectDeckId = null } = {}) {
     try {
       this.decks = await apiFetch("/api/decks");
       this._renderDeckList();
@@ -131,10 +144,15 @@ export class FlashcardsView {
       if (this.activeDeckId && !this.decks.some((d) => d.id === this.activeDeckId)) {
         this.activeDeckId = null;
       }
-      if (!this.activeDeckId && this.decks.length) {
+      if (selectDeckId && !this.inReviewMode && this.decks.some((d) => d.id === selectDeckId)) {
+        await this.selectDeck(selectDeckId);
+      } else if (!this.activeDeckId && this.decks.length) {
         await this.selectDeck(this.decks[0].id);
       } else if (this.activeDeckId) {
         this._updateDeckHeader();
+        if (reloadCards && !this.inReviewMode) {
+          await this.loadCards(this.activeDeckId);
+        }
       }
     } catch (_e) {}
   }

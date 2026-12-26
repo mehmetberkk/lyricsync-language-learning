@@ -24,6 +24,7 @@ export class StudioEditor {
 
     this.ytPlayer = null;
     this.ytReady = false;
+    this.saving = false;
 
     this._bindEvents();
     this._startClockLoop();
@@ -71,7 +72,18 @@ export class StudioEditor {
     });
   }
 
+  pausePreview() {
+    if (this.ytPlayer && this.ytReady) {
+      try {
+        this.ytPlayer.pauseVideo();
+      } catch (_e) {}
+    }
+    const btn = document.getElementById("studio-play-toggle-btn");
+    if (btn) btn.textContent = "Oynat";
+  }
+
   reset() {
+    this.pausePreview();
     this.editingId = null;
     this.videoId = null;
     this.durationMs = 0;
@@ -88,7 +100,8 @@ export class StudioEditor {
   openWithExercise(ex) {
     this.reset();
     if (!ex) return;
-    this.editingId = ex.id && !ex.is_curated ? ex.id : null;
+    const rawId = ex.id ?? ex.exerciseId ?? null;
+    this.editingId = rawId && !ex.is_curated ? rawId : null;
     document.getElementById("studio-title").value = ex.title || "";
     document.getElementById("studio-artist").value = ex.artist || "";
     document.getElementById("studio-genre").value = ex.genre || "Pop";
@@ -114,26 +127,28 @@ export class StudioEditor {
       showToast("Bir YouTube bağlantısı veya ID girin.", "info");
       return;
     }
+    const prevVideoId = this.videoId;
     try {
       const data = await apiFetch(`/api/youtube/resolve?url=${encodeURIComponent(raw)}`);
       if (data.status !== "ok") {
         showToast(data.message || "YouTube videosu yüklenemedi.", "error");
         return;
       }
+      const changedVideo = prevVideoId && prevVideoId !== data.youtube_id;
       this.videoId = data.youtube_id;
       this.durationMs = Number(data.duration_ms || 0);
-      if (!document.getElementById("studio-title").value.trim()) {
+      if (changedVideo || !document.getElementById("studio-title").value.trim()) {
         document.getElementById("studio-title").value = data.title || "";
       }
-      if (!document.getElementById("studio-artist").value.trim()) {
+      if (changedVideo || !document.getElementById("studio-artist").value.trim()) {
         document.getElementById("studio-artist").value = data.artist || "";
       }
       this._loadPreviewVideo(data.youtube_id);
-      if (data.synced_lrc && !this.rows.length) {
+      if (data.synced_lrc && (changedVideo || !this.rows.length)) {
         document.getElementById("studio-raw-lyrics").value = data.synced_lrc;
         this.parseRawTextarea();
         showToast("Video ve LRCLIB sözleri yüklendi!", "success");
-      } else if (data.plain_lyrics && !this.rows.length) {
+      } else if (data.plain_lyrics && (changedVideo || !this.rows.length)) {
         document.getElementById("studio-raw-lyrics").value = data.plain_lyrics;
         this.parseRawTextarea();
         showToast("Video ve düz sözler yüklendi. Şimdi Space ile senkronlayın!", "info");
@@ -155,16 +170,24 @@ export class StudioEditor {
       if (this.ytPlayer) return;
       const host = document.getElementById("studio-yt-host");
       if (!host) return;
+      const initialId = this.videoId || videoId;
       this.ytPlayer = new window.YT.Player(host, {
         width: "100%",
         height: "100%",
-        videoId,
+        videoId: initialId,
         playerVars: { rel: 0, modestbranding: 1, origin: window.location.origin },
         events: {
           onReady: (ev) => {
             this.ytReady = true;
             const d = Math.round((ev.target.getDuration?.() || 0) * 1000);
             if (d > 0) this.durationMs = d;
+            if (this.videoId && this.videoId !== initialId) {
+              ev.target.cueVideoById(this.videoId);
+            }
+          },
+          onStateChange: (ev) => {
+            const btn = document.getElementById("studio-play-toggle-btn");
+            if (btn) btn.textContent = ev.data === 1 ? "Duraklat" : "Oynat";
           },
         },
       });
@@ -349,6 +372,7 @@ export class StudioEditor {
   }
 
   async saveExercise(andPlay = false) {
+    if (this.saving) return;
     const title = document.getElementById("studio-title")?.value.trim() || "";
     const artist = document.getElementById("studio-artist")?.value.trim() || "";
     const youtubeUrl = document.getElementById("studio-yt-url")?.value.trim() || this.videoId || "";
@@ -370,6 +394,12 @@ export class StudioEditor {
       this.durationMs ||
       0;
 
+    this.saving = true;
+    const saveBtn = document.getElementById("studio-save-btn");
+    const savePlayBtn = document.getElementById("studio-save-play-btn");
+    if (saveBtn) saveBtn.disabled = true;
+    if (savePlayBtn) savePlayBtn.disabled = true;
+
     try {
       const payload = {
         title,
@@ -387,9 +417,16 @@ export class StudioEditor {
       this.editingId = saved.id;
       showToast("Alıştırma kaydedildi!", "success");
       if (this.onSaved) await this.onSaved(saved);
-      if (andPlay && this.onSaveAndPlay) this.onSaveAndPlay(saved);
+      if (andPlay && this.onSaveAndPlay) {
+        this.pausePreview();
+        this.onSaveAndPlay(saved);
+      }
     } catch (err) {
       showToast(err.message || "Alıştırma kaydedilemedi.", "error");
+    } finally {
+      this.saving = false;
+      if (saveBtn) saveBtn.disabled = false;
+      if (savePlayBtn) savePlayBtn.disabled = false;
     }
   }
 }

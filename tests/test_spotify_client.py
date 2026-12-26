@@ -295,3 +295,42 @@ def test_pause_play_seek_statuses(status_code: int, expected_status: str):
     assert seen_requests[1][:2] == ("PUT", "/v1/me/player/play")
     assert seen_requests[2] == ("PUT", "/v1/me/player/seek", "position_ms=0")
     client.close()
+
+
+def test_control_403_restriction_violated_does_not_mark_control_forbidden():
+    db.save_tokens("tok-ctrl", "ref-ctrl", expires_at=999999, scope="s")
+
+    def restriction_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            json={
+                "error": {
+                    "status": 403,
+                    "message": "Player command failed: Restriction violated",
+                    "reason": "UNKNOWN",
+                }
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(restriction_handler))
+    assert spotify_client.pause(client=client, now_fn=lambda: 1000.0) == {"status": "ok", "already": True}
+    assert spotify_client.play(client=client, now_fn=lambda: 1000.0) == {"status": "ok", "already": True}
+    seek_res = spotify_client.seek(5000, client=client, now_fn=lambda: 1000.0)
+    assert seek_res["status"] == "restricted"
+    client.close()
+
+    def premium_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            json={
+                "error": {
+                    "status": 403,
+                    "message": "Player command failed: Premium required",
+                    "reason": "PREMIUM_REQUIRED",
+                }
+            },
+        )
+
+    client2 = httpx.Client(transport=httpx.MockTransport(premium_handler))
+    assert spotify_client.pause(client=client2, now_fn=lambda: 1000.0)["status"] == "control_forbidden"
+    client2.close()

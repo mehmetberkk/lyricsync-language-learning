@@ -18,7 +18,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "target_lang": "tr",
     "ui_lang": "tr",
     "strict_accents": "false",
-    "playback_speed": "1.0",
+    "playback_speed": "1",
     "spotify_client_id": "",
     "gemini_api_key": "",
 }
@@ -456,11 +456,18 @@ def list_decks(now_iso: str | None = None) -> list[dict[str, Any]]:
             SELECT
                 d.id, d.name, d.kind, d.spotify_playlist_id, d.created_at,
                 COUNT(c.id) AS card_count,
-                SUM(CASE WHEN c.id IS NOT NULL AND c.due_at <= ? THEN 1 ELSE 0 END) AS due_count
+                SUM(CASE WHEN c.id IS NOT NULL AND c.due_at <= ? THEN 1 ELSE 0 END) AS due_count,
+                MAX(c.created_at) AS last_card_at,
+                MAX(c.id) AS last_card_id
             FROM decks d
             LEFT JOIN cards c ON c.deck_id = d.id
             GROUP BY d.id
-            ORDER BY CASE d.kind WHEN 'playlist' THEN 0 WHEN 'song' THEN 1 ELSE 2 END, d.created_at DESC, d.id DESC
+            ORDER BY
+                CASE WHEN COUNT(c.id) > 0 OR d.kind != 'playlist' THEN 0 ELSE 1 END ASC,
+                COALESCE(MAX(c.created_at), d.created_at) DESC,
+                CASE d.kind WHEN 'song' THEN 0 WHEN 'manual' THEN 1 ELSE 2 END ASC,
+                COALESCE(MAX(c.id), 0) DESC,
+                d.id DESC
             """,
             (now,),
         ).fetchall()
@@ -473,6 +480,7 @@ def list_decks(now_iso: str | None = None) -> list[dict[str, Any]]:
                 "created_at": str(r["created_at"]),
                 "card_count": int(r["card_count"] or 0),
                 "due_count": int(r["due_count"] or 0),
+                "last_card_at": str(r["last_card_at"]) if r["last_card_at"] else None,
             }
             for r in rows
         ]
@@ -637,13 +645,13 @@ def update_card(
     if meaning is not None:
         updates.append("meaning = ?")
         params.append(meaning.strip())
-    if details is not None:
+    if details is not None and details.strip():
         updates.append("details = ?")
         params.append(details.strip())
-    if examples is not None:
+    if examples is not None and len(examples) > 0:
         updates.append("examples_json = ?")
         params.append(json.dumps(examples, ensure_ascii=False))
-    if image_url is not None:
+    if image_url is not None and image_url.strip():
         updates.append("image_url = ?")
         params.append(image_url.strip())
     if box is not None:
@@ -678,13 +686,13 @@ def update_cards_by_word_norm(
     if meaning is not None:
         updates.append("meaning = CASE WHEN meaning = '' THEN ? ELSE meaning END")
         params.append(meaning.strip())
-    if details is not None:
+    if details is not None and details.strip():
         updates.append("details = ?")
         params.append(details.strip())
-    if examples is not None:
+    if examples is not None and len(examples) > 0:
         updates.append("examples_json = ?")
         params.append(json.dumps(examples, ensure_ascii=False))
-    if image_url is not None:
+    if image_url is not None and image_url.strip():
         updates.append("image_url = ?")
         params.append(image_url.strip())
     if not updates:

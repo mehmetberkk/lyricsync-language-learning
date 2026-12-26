@@ -274,3 +274,19 @@ def test_saved_words_index_aggregates_across_decks():
         assert "resilient" in body["words"]
         assert len(body["words"]["silhouette"]["decks"]) == 2
         assert body["words"]["resilient"]["meaning"] == "dayanıklı"
+
+
+def test_playlists_overview_orders_recently_updated_playlists_first():
+    db.upsert_spotify_playlist(playlist_id="pl-alpha", name="Alpha", track_count=5)
+    db.upsert_spotify_playlist(playlist_id="pl-zeta", name="Zeta", track_count=5)
+    playlist_sync_service.ensure_playlist_deck("pl-alpha", "Alpha")
+    playlist_sync_service.ensure_playlist_deck("pl-zeta", "Zeta")
+
+    # Initially alphabetical when both have 0 words
+    before = playlist_sync_service.get_playlists_overview()
+    assert [p["id"] for p in before] == ["pl-alpha", "pl-zeta"]
+
+    # Adding a word to Zeta promotes Zeta to the top
+    playlist_sync_service.save_word_to_playlist("pl-zeta", word="serendipity", meaning="şans eseri")
+    after = playlist_sync_service.get_playlists_overview()
+    assert [p["id"] for p in after] == ["pl-zeta", "pl-alpha"]

@@ -140,3 +140,38 @@ def test_five_box_srs_rate_intervals_cap_due_ordering_and_validation():
         fs.rate(c_good["id"], "easy", now=t_cur)
     with pytest.raises(fs.NotFoundError):
         fs.rate(999999, "good", now=t_cur)
+
+
+def test_decks_and_cards_ordered_with_most_recently_added_first():
+    t0 = datetime(2026, 12, 26, 20, 0, 0, tzinfo=timezone.utc)
+    t1 = datetime(2026, 12, 26, 20, 15, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 26, 20, 30, 0, tzinfo=timezone.utc)
+
+    # Simulate empty synced Spotify playlists created earlier
+    pl_empty = db.create_deck("Spotify · Empty List", kind="playlist", spotify_playlist_id="pl-empty", created_at=db.utc_now_iso(t0))
+    pl_later = db.create_deck("Spotify · Active List", kind="playlist", spotify_playlist_id="pl-active", created_at=db.utc_now_iso(t0))
+
+    # Capture a word for a song -> song deck must appear at the very top, above empty playlists
+    cap = fs.capture(
+        artist="Eminem",
+        title="Beautiful",
+        word="slump",
+        sentence="Lately I've been hard to reach",
+        meaning="çöküş",
+        now=t1,
+    )
+    decks = fs.list_decks(now=t1)
+    assert decks[0]["id"] == cap["deck"]["id"]
+    assert decks[-1]["id"] in (pl_empty["id"], pl_later["id"])
+
+    # Add a newer word to the playlist deck -> that playlist deck rises to #1
+    fs.add_card(pl_later["id"], "resilient", meaning="dayanıklı", now=t2)
+    decks_after = fs.list_decks(now=t2)
+    assert decks_after[0]["id"] == pl_later["id"]
+    assert decks_after[1]["id"] == cap["deck"]["id"]
+    assert decks_after[-1]["id"] == pl_empty["id"]
+
+    # Inside a deck, newest added word appears first
+    fs.add_card(cap["deck"]["id"], "hump", meaning="tümsek", now=t2)
+    cards = fs.list_cards(cap["deck"]["id"])
+    assert [c["word"] for c in cards] == ["hump", "slump"]

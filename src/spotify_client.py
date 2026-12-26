@@ -387,6 +387,26 @@ def _control(
     if resp.status_code in (200, 202, 204):
         return {"status": "ok"}
     if resp.status_code == 403:
+        err_reason = ""
+        err_message = ""
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and isinstance(body.get("error"), dict):
+                err_reason = str(body["error"].get("reason") or "").upper()
+                err_message = str(body["error"].get("message") or "")
+        except Exception:
+            pass
+
+        # Spotify returns 403 "Restriction violated" when calling pause on an already-paused
+        # player or play on an already-playing player — this is NOT a non-Premium account error.
+        if "restriction violated" in err_message.lower() and err_reason != "PREMIUM_REQUIRED":
+            if path in ("/me/player/pause", "/me/player/play"):
+                return {"status": "ok", "already": True}
+            return {
+                "status": "restricted",
+                "message": "Spotify şu an bu komutu kabul etmedi. Şarkının aktif çaldığından emin olun.",
+            }
+
         return {
             "status": "control_forbidden",
             "message": "Spotify hesabınız uzaktan oynatma kontrolünü desteklemiyor (Premium gerekir). Otomatik duraklatma kapatıldı.",
@@ -394,11 +414,11 @@ def _control(
     if resp.status_code == 404:
         return {
             "status": "no_device",
-            "message": "Aktif Spotify cihazı bulunamadı.",
+            "message": "Aktif Spotify cihazı bulunamadı. Spotify uygulamasını açıp bir parça başlatın.",
         }
     return {
-        "status": "control_forbidden",
-        "message": "Spotify oynatma komutu yürütülemedi.",
+        "status": "error",
+        "message": f"Spotify oynatma komutu yürütülemedi (HTTP {resp.status_code}).",
     }
 
 

@@ -253,20 +253,46 @@ def get_playlists_overview() -> list[dict[str, Any]]:
         word_count = 0
         due_count = 0
         deck_id = None
+        last_card_at = ""
+        last_card_id = 0
         if deck:
             deck_id = int(deck["id"])
             cards = db.list_cards(deck_id)
             word_count = len(cards)
             due_count = sum(1 for c in cards if str(c["due_at"]) <= now_iso)
+            if cards:
+                # db.list_cards returns newest first (created_at DESC, id DESC)
+                last_card_at = str(cards[0].get("created_at") or "")
+                last_card_id = int(cards[0].get("id") or 0)
         out.append(
             {
                 **pl,
                 "deck_id": deck_id,
                 "word_count": word_count,
                 "due_count": due_count,
+                "last_card_at": last_card_at or None,
+                "_last_card_id": last_card_id,
             }
         )
-    return out
+
+    # Playlists with recently added words float to the top; then Liked Songs; then alphabetical
+    with_words = [p for p in out if p["word_count"] > 0]
+    without_words = [p for p in out if p["word_count"] == 0]
+    with_words.sort(
+        key=lambda p: (
+            p["last_card_at"] or "",
+            p["_last_card_id"],
+            1 if p["id"] == LIKED_SONGS_ID else 0,
+        ),
+        reverse=True,
+    )
+    without_words.sort(
+        key=lambda p: (0 if p["id"] == LIKED_SONGS_ID else 1, (p.get("name") or "").lower())
+    )
+    ordered = with_words + without_words
+    for p in ordered:
+        p.pop("_last_card_id", None)
+    return ordered
 
 
 def get_playlist_detail(playlist_id: str) -> dict[str, Any] | None:
