@@ -190,6 +190,11 @@ export class GameEngine {
     try {
       const data = await apiFetch("/api/cards/saved-index");
       this.savedWords = data.words || {};
+      for (const wn of Array.from(this.notifiedWordsInSong)) {
+        if (!this.savedWords[wn]) {
+          this.notifiedWordsInSong.delete(wn);
+        }
+      }
       this._applySavedStylesToRenderedLyrics();
       this._renderSongSavedSummary();
     } catch (_e) {}
@@ -1126,9 +1131,12 @@ export class GameEngine {
       const wn = normalize(el.textContent || "");
       const info = wn ? this.savedWords[wn] : null;
       el.classList.toggle("saved-vocab", Boolean(info));
+      if (!info) {
+        el.classList.remove("saved-encounter-pulse");
+      }
       el.title = info
-        ? `Kayıtlı kelimen${info.meaning ? `: ${info.meaning}` : ""} — Sözlük için tıkla`
-        : "Sözlük ve kart kaydetmek için tıkla";
+        ? `Kayıtlı kelimen${info.meaning ? `: ${info.meaning}` : ""} — Satıra geçmek için tıkla, sözlük için aktif satırda veya Shift+Tıkla`
+        : "Satıra geçmek için tıkla · Sözlük/kart için aktif satırda veya Shift+Tıkla";
     });
   }
 

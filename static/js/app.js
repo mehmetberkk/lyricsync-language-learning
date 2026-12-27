@@ -110,7 +110,10 @@ class LyricSyncApp {
     });
 
     this.flashcards = new FlashcardsView({
-      onWordsChanged: () => this.game.refreshSavedWords(),
+      onWordsChanged: () => {
+        this.game.refreshSavedWords();
+        this.playlists.refresh({ keepSelection: true });
+      },
       onOpenCardEditor: (card) => this.cardEditor.open(card),
     });
   }
@@ -232,7 +235,9 @@ class LyricSyncApp {
 
     document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
     document.querySelectorAll(".view-panel").forEach((p) => p.classList.toggle("active", p.id === `view-${viewName}`));
-    if (viewName === "flashcards") {
+    if (viewName === "play") {
+      this.game.refreshSavedWords();
+    } else if (viewName === "flashcards") {
       this.flashcards.refreshDecks({ reloadCards: true });
     } else if (viewName === "playlists") {
       this.playlists.refresh({ keepSelection: true, clientId: this.settings.spotify_client_id || "" });

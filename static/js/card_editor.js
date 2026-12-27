@@ -8,6 +8,7 @@
  */
 
 import { apiFetch, escapeHtml, showToast } from "./api.js";
+import { speakText } from "./pronunciation.js";
 
 export class CardEditorModal {
   constructor({ onChanged } = {}) {
@@ -32,6 +33,10 @@ export class CardEditorModal {
   _bindEvents() {
     document.getElementById("ce-close-btn")?.addEventListener("click", () => this.close());
     document.getElementById("ce-cancel-btn")?.addEventListener("click", () => this.close());
+    document.getElementById("ce-speak-btn")?.addEventListener("click", () => {
+      const w = document.getElementById("ce-word")?.value.trim() || this.card?.word || "";
+      if (w) speakText(w, { lang: "en" });
+    });
 
     this.backdrop?.addEventListener("click", (ev) => {
       if (ev.target === this.backdrop) this.close();

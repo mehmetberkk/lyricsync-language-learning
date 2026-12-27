@@ -31,6 +31,7 @@ def test_static_assets_served():
             "/static/icon.png",
             "/static/icon.ico",
             "/static/js/api.js",
+            "/static/js/pronunciation.js",
             "/static/js/player.js",
             "/static/js/dictionary.js",
             "/static/js/card_editor.js",
@@ -191,12 +192,23 @@ const spoken = [];
 globalThis.SpeechSynthesisUtterance = class {{
   constructor(text) {{ this.text = text; }}
 }};
+globalThis.URL.createObjectURL = () => 'blob:mock-audio';
+globalThis.URL.revokeObjectURL = () => {{}};
+globalThis.Audio = class {{
+  constructor(src) {{ this.src = src; }}
+  play() {{ return Promise.resolve(); }}
+  pause() {{}}
+}};
 globalThis.window = {{
   setTimeout: () => 0,
   clearTimeout: () => {{}},
   speechSynthesis: {{
     cancel: () => {{}},
-    speak: (u) => spoken.push(u.text),
+    getVoices: () => [
+      {{ name: 'Microsoft Tolga - Turkish (Turkey)', lang: 'tr-TR' }},
+      {{ name: 'Microsoft David - English (United States)', lang: 'en-US' }},
+    ],
+    speak: (u) => spoken.push('BAD_SAPI:' + u.text),
   }},
 }};
 
@@ -212,6 +224,16 @@ function jsonRes(payload) {{
 }}
 globalThis.fetch = async (url, opts = {{}}) => {{
   fetchCalls.push({{ url, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : null }});
+  if (url.startsWith('/api/pronounce')) {{
+    const u = new URL('http://localhost' + url);
+    spoken.push(u.searchParams.get('text'));
+    return {{
+      ok: true,
+      status: 200,
+      headers: {{ get: () => 'audio/mpeg' }},
+      blob: async () => ({{ size: 1024 }}),
+    }};
+  }}
   if (url === '/api/decks') {{
     return jsonRes([
       {{ id: 1, name: 'Deck A', kind: 'manual', card_count: 2, due_count: 2 }},
@@ -270,6 +292,7 @@ function fireKey(key, extra = {{}}) {{
 assert.equal(fireKey('ArrowDown'), true);
 assert.equal(fc.selectedCardIdx, 0);
 assert.equal(fireKey('d'), true);
+await new Promise((r) => setTimeout(r, 10));
 assert.deepEqual(spoken, ['ephemeral']);
 assert.equal(fireKey('Enter'), true);
 assert.deepEqual(openedCards, [10]);
@@ -302,9 +325,11 @@ assert.equal(fireKey('Tab'), true);
 assert.equal(fc.reviewQueue[0].id, 11);
 assert.equal(fc.reviewQueue[1].id, 10);
 
-// D pronounces current review card
+// D pronounces current review card via /api/pronounce (never robotic SAPI5)
 assert.equal(fireKey('d'), true);
+await new Promise((r) => setTimeout(r, 10));
 assert.equal(spoken[spoken.length - 1], 'resilient');
+assert.equal(spoken.some((s) => String(s).startsWith('BAD_SAPI:')), false);
 
 // E opens card editor for current review card
 assert.equal(fireKey('e'), true);

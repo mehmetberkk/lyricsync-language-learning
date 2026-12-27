@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -22,6 +22,7 @@ from src import (
     flashcard_service,
     lrc_service,
     playlist_sync_service,
+    pronunciation_service,
     quiz_service,
     spotify_client,
     youtube_service,
@@ -727,6 +728,33 @@ def lookup_dictionary(
 ):
     tgt = target_lang or db.get_setting("target_lang", "tr") or "tr"
     return dictionary_service.lookup_word(word, source_lang=source_lang, target_lang=tgt)
+
+
+@app.get("/api/pronounce")
+def pronounce_text(
+    text: str = Query(..., min_length=1, max_length=200),
+    lang: str = Query("en", max_length=8),
+    accent: str = Query("us", max_length=8),
+):
+    res = pronunciation_service.get_pronunciation_audio(text, lang=lang, accent=accent)
+    if res.get("status") == "invalid":
+        raise HTTPException(status_code=422, detail=res.get("message", "Geçersiz telaffuz metni."))
+    if res.get("status") != "ok":
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unavailable",
+                "message": res.get("message", "Yüksek kaliteli telaffuz şu an alınamadı."),
+            },
+        )
+    return Response(
+        content=res["audio_bytes"],
+        media_type=res.get("media_type", "audio/mpeg"),
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "X-Pronunciation-Source": str(res.get("source") or "tts"),
+        },
+    )
 
 
 @app.get("/api/enrichment/word")

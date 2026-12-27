@@ -7,6 +7,7 @@
  */
 
 import { apiFetch, cleanWord, escapeHtml, showToast } from "./api.js";
+import { speakText } from "./pronunciation.js";
 
 export class WordPopover {
   constructor({ getContext, onCardSaved }) {
@@ -507,33 +508,18 @@ export class WordPopover {
     this.anchorEl = null;
   }
 
-  speak() {
-    if (this.currentAudioUrl) {
-      const audio = new Audio(this.currentAudioUrl);
-      audio.play().catch(() => this._speakTTS());
-      return;
+  async speak() {
+    if (!this.currentWord) return;
+    const btn = document.getElementById("pop-audio-btn");
+    if (btn) btn.classList.add("is-speaking");
+    try {
+      await speakText(this.currentWord, {
+        lang: this.currentLang || "en",
+        fallbackAudioUrl: this.currentAudioUrl || "",
+      });
+    } finally {
+      if (btn) btn.classList.remove("is-speaking");
     }
-    this._speakTTS();
-  }
-
-  _speakTTS() {
-    if (!("speechSynthesis" in window) || !this.currentWord) return;
-    window.speechSynthesis.cancel();
-    const utt = new SpeechSynthesisUtterance(this.currentWord);
-    const langMap = {
-      en: "en-US",
-      es: "es-ES",
-      fr: "fr-FR",
-      de: "de-DE",
-      it: "it-IT",
-      pt: "pt-BR",
-      tr: "tr-TR",
-      ja: "ja-JP",
-      ko: "ko-KR",
-      nl: "nl-NL",
-    };
-    utt.lang = langMap[this.currentLang] || "en-US";
-    window.speechSynthesis.speak(utt);
   }
 
   async saveCard() {

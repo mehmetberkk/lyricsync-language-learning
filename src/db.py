@@ -730,6 +730,81 @@ def delete_card(card_id: int) -> bool:
         return cur.rowcount > 0
 
 
+def delete_mirrored_cards(
+    word_norm: str,
+    *,
+    deck_kinds: tuple[str, ...] = ("playlist",),
+    spotify_track_id: str = "",
+    source_artist: str = "",
+    source_title: str = "",
+    exclude_card_id: int | None = None,
+) -> int:
+    """Delete auto-mirrored copies of a card belonging to the same song across synced decks.
+
+    Manual decks are never touched unless explicitly listed in ``deck_kinds``.
+    """
+    from src.dictation_engine import normalize
+
+    if not word_norm or not deck_kinds:
+        return 0
+
+    tid = (spotify_track_id or "").strip()
+    norm_artist = normalize(source_artist or "")
+    norm_title = normalize(source_title or "")
+    placeholders = ",".join("?" for _ in deck_kinds)
+
+    with _lock:
+        conn = connect()
+        rows = conn.execute(
+            f"""
+            SELECT c.id, c.source_artist, c.source_title, c.spotify_track_id, d.kind AS deck_kind, d.name AS deck_name
+            FROM cards c
+            JOIN decks d ON d.id = c.deck_id
+            WHERE c.word_norm = ? AND d.kind IN ({placeholders})
+            """,
+            (word_norm, *deck_kinds),
+        ).fetchall()
+
+        ids_to_delete: list[int] = []
+        for row in rows:
+            cid = int(row["id"])
+            if exclude_card_id is not None and cid == int(exclude_card_id):
+                continue
+
+            row_tid = str(row["spotify_track_id"] or "").strip()
+            row_artist = str(row["source_artist"] or "").strip()
+            row_title = str(row["source_title"] or "").strip()
+            if (not row_artist or not row_title) and row["deck_kind"] == "song":
+                dname = str(row["deck_name"] or "")
+                if " - " in dname:
+                    left, right = dname.split(" - ", 1)
+                    row_artist = row_artist or left.strip()
+                    row_title = row_title or right.strip()
+
+            row_norm_artist = normalize(row_artist)
+            row_norm_title = normalize(row_title)
+
+            matched = False
+            if tid and row_tid and tid == row_tid:
+                matched = True
+            elif norm_artist and norm_title and row_norm_artist == norm_artist and row_norm_title == norm_title:
+                matched = True
+            elif norm_title and not norm_artist and row_norm_title == norm_title:
+                matched = True
+            elif not tid and not norm_artist and not norm_title and not row_tid and not row_norm_artist and not row_norm_title:
+                matched = True
+
+            if matched:
+                ids_to_delete.append(cid)
+
+        if not ids_to_delete:
+            return 0
+        id_ph = ",".join("?" for _ in ids_to_delete)
+        cur = conn.execute(f"DELETE FROM cards WHERE id IN ({id_ph})", ids_to_delete)
+        conn.commit()
+        return cur.rowcount
+
+
 def get_due_cards(deck_id: int, now_iso: str | None = None) -> list[dict[str, Any]]:
     now = now_iso or utc_now_iso()
     with _lock:

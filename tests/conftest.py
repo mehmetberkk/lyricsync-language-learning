@@ -6,14 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from src import db, spotify_client
+from src import db, pronunciation_service, spotify_client
 
 
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Isolate SQLite DB, runtime OAuth/rate-limit state, and Spotify env vars per test."""
+    """Isolate SQLite DB, TTS cache, runtime OAuth/rate-limit state, and env vars per test."""
     test_db = tmp_path / "test.db"
     monkeypatch.setattr(db, "DB_PATH", test_db)
+    monkeypatch.setattr(pronunciation_service, "TTS_CACHE_DIR", tmp_path / "tts_cache")
     monkeypatch.delenv("SPOTIFY_CLIENT_ID", raising=False)
     for env_key in (
         "AI_API_KEY",

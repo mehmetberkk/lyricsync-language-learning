@@ -66,9 +66,38 @@ def rename_deck(deck_id: int, new_name: str) -> dict[str, Any]:
     return updated
 
 
+def _card_song_identity(card: dict[str, Any], deck: dict[str, Any] | None) -> tuple[str, str, str]:
+    tid = str(card.get("spotify_track_id") or "").strip()
+    artist = str(card.get("source_artist") or "").strip()
+    title = str(card.get("source_title") or "").strip()
+    if (not artist or not title) and deck and deck.get("kind") == "song":
+        dname = str(deck.get("name") or "")
+        if " - " in dname:
+            left, right = dname.split(" - ", 1)
+            artist = artist or left.strip()
+            title = title or right.strip()
+        elif not title:
+            title = dname.strip()
+    return tid, artist, title
+
+
 def delete_deck(deck_id: int) -> None:
+    deck = db.get_deck(deck_id)
+    if deck is None:
+        raise NotFoundError("Deste bulunamadı.")
+    cards = db.list_cards(deck_id) if deck.get("kind") == "song" else []
     if not db.delete_deck(deck_id):
         raise NotFoundError("Deste bulunamadı.")
+    if deck.get("kind") == "song":
+        for card in cards:
+            tid, artist, title = _card_song_identity(card, deck)
+            db.delete_mirrored_cards(
+                str(card.get("word_norm") or ""),
+                deck_kinds=("playlist",),
+                spotify_track_id=tid,
+                source_artist=artist,
+                source_title=title,
+            )
 
 
 def list_cards(deck_id: int) -> list[dict[str, Any]]:
@@ -156,8 +185,25 @@ def update_card(
 
 
 def delete_card(card_id: int) -> None:
+    card = db.get_card(card_id)
+    if card is None:
+        raise NotFoundError("Kart bulunamadı.")
+    deck = db.get_deck(int(card["deck_id"]))
     if not db.delete_card(card_id):
         raise NotFoundError("Kart bulunamadı.")
+
+    deck_kind = str((deck or {}).get("kind") or "")
+    if deck_kind in ("song", "playlist"):
+        tid, artist, title = _card_song_identity(card, deck)
+        target_kinds = ("playlist",) if deck_kind == "song" else ("song", "playlist")
+        db.delete_mirrored_cards(
+            str(card.get("word_norm") or ""),
+            deck_kinds=target_kinds,
+            spotify_track_id=tid,
+            source_artist=artist,
+            source_title=title,
+            exclude_card_id=card_id,
+        )
 
 
 def capture(

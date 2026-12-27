@@ -52,11 +52,20 @@ def lookup_word(
                     if isinstance(entries, list) and entries:
                         entry = entries[0]
                         phonetic = str(entry.get("phonetic") or "")
+                        fallback_audio = ""
                         for p in entry.get("phonetics") or []:
                             if not phonetic and p.get("text"):
                                 phonetic = str(p["text"])
-                            if not audio_url and p.get("audio"):
-                                audio_url = str(p["audio"])
+                            cand_audio = str(p.get("audio") or "").strip()
+                            if cand_audio:
+                                if cand_audio.startswith("//"):
+                                    cand_audio = "https:" + cand_audio
+                                if "-us.mp3" in cand_audio.lower():
+                                    audio_url = cand_audio
+                                elif not fallback_audio:
+                                    fallback_audio = cand_audio
+                        if not audio_url:
+                            audio_url = fallback_audio
                         for meaning in entry.get("meanings") or []:
                             pos = str(meaning.get("partOfSpeech") or "")
                             for d in (meaning.get("definitions") or [])[:2]:

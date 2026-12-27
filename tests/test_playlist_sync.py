@@ -290,3 +290,88 @@ def test_playlists_overview_orders_recently_updated_playlists_first():
     playlist_sync_service.save_word_to_playlist("pl-zeta", word="serendipity", meaning="şans eseri")
     after = playlist_sync_service.get_playlists_overview()
     assert [p["id"] for p in after] == ["pl-zeta", "pl-alpha"]
+
+
+def test_deleting_song_or_playlist_card_clears_mirrored_copies_and_saved_index():
+    # Setup two Spotify playlists containing the same song
+    for pid, name in (("liked_songs", "Beğenilen Şarkılar"), ("pl-rock", "Rock List")):
+        db.upsert_spotify_playlist(playlist_id=pid, name=name, track_count=1)
+        db.replace_playlist_tracks(
+            pid,
+            [
+                {
+                    "track_id": "sp-star",
+                    "position": 0,
+                    "title": "Starburster",
+                    "artist": "Fontaines D.C.",
+                    "album": "Romance",
+                    "album_art": "",
+                    "duration_ms": 221000,
+                    "spotify_uri": "spotify:track:sp-star",
+                    "track_norm_key": playlist_sync_service.track_norm_key("Fontaines D.C.", "Starburster"),
+                }
+            ],
+        )
+        playlist_sync_service.ensure_playlist_deck(pid, name)
+
+    # Capture two words from the song -> mirrored to song deck + both playlists
+    cap_bad = flashcard_service.capture(
+        artist="Fontaines D.C.",
+        title="Starburster",
+        word="bad",
+        sentence="It may feel bad",
+        meaning="kötü",
+        spotify_track_id="sp-star",
+    )
+    cap_fell = flashcard_service.capture(
+        artist="Fontaines D.C.",
+        title="Starburster",
+        word="fell",
+        sentence="I fell down",
+        meaning="düştüm",
+        spotify_track_id="sp-star",
+    )
+    # Also save "bad" independently in a manual deck to verify manual decks are NOT deleted
+    manual = flashcard_service.create_deck("Personal Core")
+    manual_bad = flashcard_service.add_card(manual["id"], "bad", meaning="manual meaning")
+
+    # 1) Deleting "fell" from song deck MUST remove all playlist mirrors and remove it from saved-index
+    flashcard_service.delete_card(cap_fell["card"]["id"])
+    with TestClient(app) as client:
+        idx = client.get("/api/cards/saved-index").json()["words"]
+        assert "fell" not in idx
+        assert "bad" in idx
+        # Verify both playlist decks no longer contain "fell"
+        for pid in ("liked_songs", "pl-rock"):
+            det = client.get(f"/api/spotify/playlists/{pid}").json()
+            words = [c["word_norm"] for c in det["cards"]]
+            assert "fell" not in words
+            assert "bad" in words
+
+    # 2) Deleting "bad" from a playlist deck removes it from song deck & other playlist,
+    #    while preserving the independent manual deck copy
+    liked_det = playlist_sync_service.get_playlist_detail("liked_songs")
+    assert liked_det is not None
+    liked_bad_id = next(c["id"] for c in liked_det["cards"] if c["word_norm"] == "bad")
+    flashcard_service.delete_card(liked_bad_id)
+
+    assert db.get_card(cap_bad["card"]["id"]) is None
+    rock_det = playlist_sync_service.get_playlist_detail("pl-rock")
+    assert rock_det is not None
+    assert all(c["word_norm"] != "bad" for c in rock_det["cards"])
+    assert db.get_card(manual_bad["id"]) is not None
+
+    # 3) Deleting an entire song deck also removes its mirrored playlist cards
+    cap_carrion = flashcard_service.capture(
+        artist="Fontaines D.C.",
+        title="Starburster",
+        word="carrion",
+        sentence="Carrion birds",
+        meaning="leş",
+        spotify_track_id="sp-star",
+    )
+    flashcard_service.delete_deck(cap_carrion["deck"]["id"])
+    with TestClient(app) as client:
+        idx2 = client.get("/api/cards/saved-index").json()["words"]
+        assert "carrion" not in idx2
+

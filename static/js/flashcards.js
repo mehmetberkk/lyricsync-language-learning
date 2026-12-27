@@ -7,6 +7,7 @@
  */
 
 import { apiFetch, escapeHtml, showToast } from "./api.js";
+import { speakText } from "./pronunciation.js";
 
 export class FlashcardsView {
   constructor({ onWordsChanged, onOpenCardEditor } = {}) {
@@ -142,6 +143,7 @@ export class FlashcardsView {
         this.exitStudyModes();
         await this.refreshDecks();
         this._renderEmptyDetail();
+        if (this.onWordsChanged) this.onWordsChanged();
       } catch (err) {
         showToast(err.message || "Deste silinemedi.", "error");
       }
@@ -1078,15 +1080,9 @@ export class FlashcardsView {
       .join("   ");
   }
 
-  _speakWord(word) {
-    if (!word || !("speechSynthesis" in window)) return;
-    try {
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(word);
-      u.lang = "en-US";
-      u.rate = 0.92;
-      window.speechSynthesis.speak(u);
-    } catch (_e) {}
+  _speakWord(word, lang = "en") {
+    if (!word) return;
+    speakText(word, { lang });
   }
 
   async submitQuizAnswer(rawInput, { skipped = false } = {}) {
