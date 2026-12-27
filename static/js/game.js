@@ -3,7 +3,7 @@
  * - Modes: Write (letter-by-letter), Choice (4 options, keys 1-4), Karaoke (synced sing-along)
  * - Difficulties: Beginner (10%), Intermediate (25%), Advanced (50%), Expert (100%)
  * - Styles: Relaxed (auto-pause at line end, auto-resume on completion) & Arcade (draining life bar + Game Over)
- * - Shortcuts: Backspace (Repeat Line), Tab / ArrowRight (Skip Word), Ctrl+S (Capture active word)
+ * - Shortcuts: Backspace (Repeat Line), ArrowLeft/ArrowRight (Prev/Next Line), Tab (Skip Word), Ctrl+S (Capture active word)
  */
 
 import {
@@ -478,7 +478,19 @@ export class GameEngine {
         return;
       }
 
-      if (ev.key === "Tab" || ev.key === "ArrowRight") {
+      if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        this.stepLine(-1);
+        return;
+      }
+
+      if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        this.stepLine(1);
+        return;
+      }
+
+      if (ev.key === "Tab") {
         ev.preventDefault();
         this.skipWord();
         return;
@@ -884,6 +896,13 @@ export class GameEngine {
     this._completeBlank(this.activeBlank.lineIdx, this.activeBlank.wordIdx, true);
   }
 
+  stepLine(delta) {
+    if (!this.lines.length) return;
+    const baseIdx = this.waitingLineIdx >= 0 ? this.waitingLineIdx : this.activeLineIdx >= 0 ? this.activeLineIdx : 0;
+    const targetIdx = Math.max(0, Math.min(this.lines.length - 1, baseIdx + delta));
+    this.seekToLine(targetIdx, { ensurePlaying: true });
+  }
+
   repeatLine() {
     if (!this.lines.length) return;
     const idx = this.waitingLineIdx >= 0 ? this.waitingLineIdx : Math.max(0, this.activeLineIdx);
@@ -1026,8 +1045,8 @@ export class GameEngine {
     }
 
     const sess = resData?.session;
-    const grade = sess?.grade || "B";
-    const acc = sess?.accuracy ?? this._calcAccuracy();
+    const grade = sess?.grade || (this.hits > 0 ? "B" : "D");
+    const acc = sess?.accuracy ?? (this.hits + this.mistakes + this.skips > 0 ? this._calcAccuracy() : 0);
     const isBest = Boolean(resData?.is_new_best);
 
     const modal = document.getElementById("summary-modal");
@@ -1300,8 +1319,14 @@ export class GameEngine {
       row.classList.toggle("waiting-pause", i === activeIdx && Boolean(isWaiting));
     });
     const activeRow = rows[activeIdx];
-    if (activeRow) {
-      activeRow.scrollIntoView({ behavior: "smooth", block: "center" });
+    const stage = document.getElementById("lyrics-stage");
+    if (activeRow && stage) {
+      // Scroll ONLY inside #lyrics-stage so the outer page never jumps or hides the Play Toolbar
+      const rowRect = activeRow.getBoundingClientRect();
+      const stageRect = stage.getBoundingClientRect();
+      const desiredTop =
+        stage.scrollTop + (rowRect.top - stageRect.top) - stage.clientHeight / 2 + rowRect.height / 2;
+      stage.scrollTo({ top: Math.max(0, desiredTop), behavior: "smooth" });
     }
   }
 

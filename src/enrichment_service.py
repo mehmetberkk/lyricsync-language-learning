@@ -26,8 +26,8 @@ CARD_IMAGES_DIR = BASE_DIR / "data" / "card_images"
 
 GEMINI_MODELS = (
     "gemini-flash-latest",
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
 )
 GEMINI_IMAGE_MODELS = (
     "gemini-3.1-flash-lite-image",
@@ -194,7 +194,7 @@ def detect_provider_from_key(api_key: str) -> str:
     k = (api_key or "").strip()
     if not k:
         return ""
-    if k.startswith("AIza"):
+    if k.startswith("AIza") or k.startswith("AQ."):
         return "gemini"
     if k.startswith("sk-ant-"):
         return "anthropic"
@@ -796,21 +796,43 @@ def _candidate_models(cfg: dict[str, Any]) -> list[str]:
     return defaults
 
 
+def _extract_gemini_text_from_response(data: dict[str, Any]) -> str:
+    candidates = data.get("candidates") or []
+    if not candidates or not isinstance(candidates[0], dict):
+        return ""
+    parts = ((candidates[0].get("content") or {}).get("parts") or [])
+    if not isinstance(parts, list):
+        return ""
+    # Prefer non-thought text parts (Gemini 2.5/3.x thinking models may emit thought parts first)
+    non_thought = [
+        str(p.get("text") or "")
+        for p in parts
+        if isinstance(p, dict) and p.get("text") and not p.get("thought")
+    ]
+    if non_thought:
+        return "".join(non_thought).strip()
+    any_text = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
+    return "".join(any_text).strip()
+
+
 def _call_gemini_text(
     prompt: str,
     *,
     api_key: str,
     models: list[str],
     http: httpx.Client,
-    max_tokens: int = 450,
+    max_tokens: int = 1024,
     json_mode: bool = True,
 ) -> tuple[str, str, int]:
     last_status = 0
+    eff_tokens = max(256, int(max_tokens))
     for model in models:
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         gen_cfg: dict[str, Any] = {
             "temperature": 0.3,
-            "maxOutputTokens": max_tokens,
+            "maxOutputTokens": eff_tokens,
+            # Disable thinking tokens on flash models so JSON output isn't starved by MAX_TOKENS
+            "thinkingConfig": {"thinkingBudget": 0},
         }
         if json_mode:
             gen_cfg["responseMimeType"] = "application/json"
@@ -823,15 +845,27 @@ def _call_gemini_text(
                     "generationConfig": gen_cfg,
                 },
             )
+            # Some Gemini models (e.g. non-thinking or lite variants) reject thinkingConfig with 400
+            if resp.status_code == 400 and "thinkingConfig" in gen_cfg:
+                cfg_no_think = {k: v for k, v in gen_cfg.items() if k != "thinkingConfig"}
+                resp = http.post(
+                    endpoint,
+                    params={"key": api_key},
+                    json={
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": cfg_no_think,
+                    },
+                )
             last_status = resp.status_code
+            if resp.status_code in (401, 403):
+                # Invalid / unauthorized key won't succeed on other models either — fail fast
+                return "", "", last_status
             if resp.status_code != 200:
                 continue
             data = resp.json()
-            text = (
-                (((data.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or [{}]
-            )[0].get("text", "")
+            text = _extract_gemini_text_from_response(data)
             if text:
-                return str(text), model, 200
+                return text, model, 200
         except Exception:
             continue
     return "", "", last_status
@@ -1035,7 +1069,7 @@ def test_ai_connection(
             'Reply ONLY with JSON: {"ok": true}',
             cfg,
             http,
-            max_tokens=30,
+            max_tokens=128,
             json_mode=True,
         )
         if text:
@@ -1140,7 +1174,7 @@ def enrich_with_ai(
             prompt,
             cfg,
             http,
-            max_tokens=500,
+            max_tokens=900,
             json_mode=True,
         )
         if not text:
@@ -1346,6 +1380,7 @@ def enrich_word(
     artist: str = "",
     title: str = "",
     generate_ai_image: bool = False,
+    include_images: bool = True,
     allow_gemini: bool = True,
     allow_ai: bool | None = None,
     use_cache: bool = True,
@@ -1358,6 +1393,7 @@ def enrich_word(
     tgt = (target_lang or db.get_setting("target_lang", "tr") or "tr").lower().strip()[:2]
     src = (source_lang or "en").lower().strip()[:2]
     can_use_ai = allow_gemini if allow_ai is None else bool(allow_ai)
+    want_ai_image = bool(generate_ai_image and include_images)
 
     # Prefer configured AI provider when allowed, seamlessly fall back to rich free enrichment
     rich: dict[str, Any] | None = None
@@ -1369,7 +1405,7 @@ def enrich_word(
             target_lang=tgt,
             artist=artist,
             title=title,
-            include_image_prompt=generate_ai_image,
+            include_image_prompt=want_ai_image,
             use_cache=use_cache,
             client=client,
         )
@@ -1386,37 +1422,38 @@ def enrich_word(
     primary_q = (img_queries[0] if img_queries else rich.get("image_query") or cleaned).strip()
     extra_q = [q for q in img_queries[1:] if q.lower() != primary_q.lower()]
 
-    imgs = search_images(primary_q, extra_queries=extra_q, limit=8, client=client)
-    if not imgs and primary_q.lower() != cleaned.lower():
-        imgs = search_images(cleaned, limit=8, client=client)
-
     candidate_items: list[dict[str, str]] = []
-    seen_urls: set[str] = set()
+    if include_images:
+        imgs = search_images(primary_q, extra_queries=extra_q, limit=8, client=client)
+        if not imgs and primary_q.lower() != cleaned.lower():
+            imgs = search_images(cleaned, limit=8, client=client)
 
-    # Reuse locally cached AI images for this word first (0 tokens)
-    local_ai_imgs = list_local_card_images(cleaned)
-    for local_img in local_ai_imgs:
-        if local_img["url"] not in seen_urls:
-            seen_urls.add(local_img["url"])
-            candidate_items.append(local_img)
+        seen_urls: set[str] = set()
 
-    # Optional bespoke AI flashcard visual (only when opted in, provider supports images, and no cached AI image exists)
-    if generate_ai_image and rich["provider"] not in ("free", "cache") and not local_ai_imgs:
-        ai_img = generate_card_image(
-            word=cleaned,
-            meaning=rich.get("meaning") or "",
-            sentence=sentence,
-            visual_prompt=rich.get("image_prompt") or "",
-            client=client,
-        )
-        if ai_img and ai_img.get("url"):
-            candidate_items.insert(0, ai_img)
-            seen_urls.add(ai_img["url"])
+        # Reuse locally cached AI images for this word first (0 tokens)
+        local_ai_imgs = list_local_card_images(cleaned)
+        for local_img in local_ai_imgs:
+            if local_img["url"] not in seen_urls:
+                seen_urls.add(local_img["url"])
+                candidate_items.append(local_img)
 
-    for item in imgs:
-        if item["url"] not in seen_urls:
-            seen_urls.add(item["url"])
-            candidate_items.append(item)
+        # Optional bespoke AI flashcard visual (only when explicitly opted in via direct service call)
+        if want_ai_image and rich["provider"] not in ("free", "cache") and not local_ai_imgs:
+            ai_img = generate_card_image(
+                word=cleaned,
+                meaning=rich.get("meaning") or "",
+                sentence=sentence,
+                visual_prompt=rich.get("image_prompt") or "",
+                client=client,
+            )
+            if ai_img and ai_img.get("url"):
+                candidate_items.insert(0, ai_img)
+                seen_urls.add(ai_img["url"])
+
+        for item in imgs:
+            if item["url"] not in seen_urls:
+                seen_urls.add(item["url"])
+                candidate_items.append(item)
 
     return {
         "status": "ok",
@@ -1430,7 +1467,7 @@ def enrich_word(
         "examples": rich["examples"],
         "image_query": primary_q,
         "image_queries": img_queries or [primary_q],
-        "image_prompt": rich.get("image_prompt") or "",
+        "image_prompt": rich.get("image_prompt") or "" if include_images else "",
         "image_url": candidate_items[0]["url"] if candidate_items else "",
         "image_candidates": [i["url"] for i in candidate_items],
         "images": candidate_items,
@@ -1442,9 +1479,16 @@ def enrich_card(
     *,
     overwrite_meaning: bool = False,
     generate_ai_image: bool | None = None,
+    include_images: bool = False,
     is_auto: bool = False,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
+    """Enrich a card with song-contextual meaning, details, and examples only.
+
+    AI images are never generated during card enrichment; they are strictly
+    on-demand via the explicit 'AI Görsel Üret' endpoints.
+    """
+    _ = generate_ai_image  # Kept for signature compatibility; AI images are strictly on-demand
     card = db.get_card(card_id)
     if card is None:
         raise KeyError("Kart bulunamadı.")
@@ -1458,25 +1502,24 @@ def enrich_card(
                 if (card.get("meaning") or "").strip()
                 else (existing_rich.get("meaning") or "")
             )
-            reused_image = (card.get("image_url") or "").strip() or (existing_rich.get("image_url") or "")
             updated = db.update_card(
                 card_id,
                 meaning=reused_meaning,
                 details=existing_rich.get("details") or "",
                 examples=existing_rich.get("examples") or [],
-                image_url=reused_image,
+                image_url=None,
             )
+            cur_image = (card.get("image_url") or "").strip()
             return {
                 "status": "ok",
                 "provider": "cache",
                 "provider_label": "Yerel Önbellek",
                 "card": updated or card,
                 "image_query": card["word"],
-                "image_candidates": [reused_image] if reused_image else [],
-                "images": [{"url": reused_image, "title": "Mevcut Görsel", "source": "current"}] if reused_image else [],
+                "image_candidates": [cur_image] if cur_image else [],
+                "images": [],
             }
 
-    effective_ai_image = is_auto_ai_image_enabled() if generate_ai_image is None else bool(generate_ai_image)
     allow_ai = is_auto_ai_text_enabled() if is_auto else True
 
     rich = enrich_word(
@@ -1484,7 +1527,8 @@ def enrich_card(
         sentence=card.get("sentence") or "",
         artist=card.get("source_artist") or "",
         title=card.get("source_title") or "",
-        generate_ai_image=effective_ai_image,
+        generate_ai_image=False,
+        include_images=bool(include_images),
         allow_ai=allow_ai,
         use_cache=True,
         client=client,
@@ -1497,7 +1541,7 @@ def enrich_card(
         if (overwrite_meaning or not (card.get("meaning") or "").strip()) and rich.get("meaning")
         else card["meaning"]
     )
-    new_image = rich["image_url"] or card.get("image_url") or ""
+    new_image: str | None = (rich["image_url"] or None) if include_images else None
     updated = db.update_card(
         card_id,
         meaning=new_meaning,
@@ -1505,7 +1549,7 @@ def enrich_card(
         examples=rich["examples"],
         image_url=new_image,
     )
-    # Mirror details/examples/image (and contextual meaning if overwritten) to synced Spotify playlist copies!
+    # Mirror contextual details/examples (and contextual meaning if overwritten) to synced Spotify playlist copies
     db.update_cards_by_word_norm(
         card["word_norm"],
         meaning=new_meaning,

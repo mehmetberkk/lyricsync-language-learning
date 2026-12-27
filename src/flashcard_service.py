@@ -172,6 +172,7 @@ def capture(
     image_url: str = "",
     spotify_track_id: str = "",
     spotify_playlist_id: str | None = None,
+    update_if_exists: bool = False,
 ) -> dict[str, Any]:
     cleaned_word = (word or "").strip().strip(".,!?;:\"'()[]{}<>…—–-♪♫")
     word_norm = normalize(cleaned_word)
@@ -181,25 +182,57 @@ def capture(
     deck_name = song_deck_name(artist, title)
     deck = db.get_deck_by_name(deck_name)
     created_deck = False
+    updated_existing = False
     current_dt = _utc_now(now)
     if deck is None:
         deck = db.create_deck(deck_name, kind="song", created_at=db.utc_now_iso(current_dt))
         created_deck = True
 
-    card = add_card(
-        deck_id=int(deck["id"]),
-        word=cleaned_word,
-        sentence=sentence,
-        meaning=meaning,
-        details=details,
-        examples=examples,
-        image_url=image_url,
-        now=current_dt,
-        source_artist=artist,
-        source_title=title,
-        spotify_track_id=spotify_track_id,
-        spotify_playlist_id=spotify_playlist_id or "",
-    )
+    try:
+        card = add_card(
+            deck_id=int(deck["id"]),
+            word=cleaned_word,
+            sentence=sentence,
+            meaning=meaning,
+            details=details,
+            examples=examples,
+            image_url=image_url,
+            now=current_dt,
+            source_artist=artist,
+            source_title=title,
+            spotify_track_id=spotify_track_id,
+            spotify_playlist_id=spotify_playlist_id or "",
+        )
+    except DuplicateCard:
+        if not update_if_exists:
+            raise
+        existing = next(
+            (c for c in db.list_cards(int(deck["id"])) if c.get("word_norm") == word_norm),
+            None,
+        )
+        if existing is None:
+            raise
+        card = (
+            db.update_card(
+                int(existing["id"]),
+                sentence=sentence if sentence.strip() else None,
+                meaning=meaning if meaning.strip() else None,
+                details=details if details.strip() else None,
+                examples=examples if examples else None,
+                image_url=image_url if image_url.strip() else None,
+            )
+            or existing
+        )
+        db.update_cards_by_word_norm(
+            word_norm,
+            meaning=meaning if meaning.strip() else None,
+            overwrite_meaning=bool(meaning.strip()),
+            details=details if details.strip() else None,
+            examples=examples if examples else None,
+            image_url=image_url if image_url.strip() else None,
+        )
+        updated_existing = True
+
     synced_playlists = playlist_sync_service.sync_card_to_matching_playlists(
         word=cleaned_word,
         sentence=sentence,
@@ -216,6 +249,7 @@ def capture(
         "deck": deck,
         "card": card,
         "created_deck": created_deck,
+        "updated_existing": updated_existing,
         "synced_playlists": synced_playlists,
     }
 

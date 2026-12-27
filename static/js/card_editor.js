@@ -46,6 +46,17 @@ export class CardEditorModal {
     document.getElementById("ce-delete-btn")?.addEventListener("click", () => this.deleteCard());
     document.getElementById("ce-save-btn")?.addEventListener("click", () => this.save());
 
+    const mainImg = document.getElementById("ce-main-img");
+    if (mainImg) {
+      mainImg.addEventListener("error", () => {
+        const badUrl = this._selectedImageUrl();
+        if (!badUrl) return;
+        this.images = this.images.filter((i) => i.url !== badUrl);
+        this.imageIdx = Math.min(this.imageIdx, Math.max(0, this.images.length - 1));
+        this._renderImageStage();
+      });
+    }
+
     document.getElementById("ce-img-query")?.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
@@ -58,6 +69,12 @@ export class CardEditorModal {
       if (ev.key === "Escape") {
         ev.preventDefault();
         this.close();
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.save();
         return;
       }
       const tag = (ev.target?.tagName || "").toUpperCase();
@@ -230,6 +247,19 @@ export class CardEditorModal {
             this.imageIdx = Number(btn.dataset.ceThumb);
             this._renderImageStage();
           });
+          const thumbImg = btn.querySelector("img");
+          if (thumbImg) {
+            thumbImg.addEventListener("error", () => {
+              const badIdx = Number(btn.dataset.ceThumb);
+              const badUrl = this.images[badIdx]?.url;
+              if (!badUrl) return;
+              const selectedUrl = this._selectedImageUrl();
+              this.images = this.images.filter((img) => img.url !== badUrl);
+              const newIdx = selectedUrl ? this.images.findIndex((img) => img.url === selectedUrl) : 0;
+              this.imageIdx = newIdx >= 0 ? newIdx : Math.min(this.imageIdx, Math.max(0, this.images.length - 1));
+              this._renderImageStage();
+            });
+          }
         });
       }
     }
@@ -377,9 +407,10 @@ export class CardEditorModal {
         });
       }
 
+      const prevImgQuery = document.getElementById("ce-img-query")?.value || "";
       const res = await apiFetch(`/api/cards/${this.card.id}/enrich`, {
         method: "POST",
-        body: { overwrite_meaning: true },
+        body: { overwrite_meaning: true, generate_ai_image: false },
       });
 
       const updated = res.card;
@@ -395,30 +426,16 @@ export class CardEditorModal {
         this._populateForm();
       }
 
-      const returnedImages = Array.isArray(res.images) ? res.images : [];
-      if (returnedImages.length) {
-        const merged = [...returnedImages];
-        const seen = new Set(merged.map((x) => x.url));
-        for (const existing of this.images) {
-          if (existing.url && !seen.has(existing.url)) {
-            seen.add(existing.url);
-            merged.push(existing);
-          }
-        }
-        this.images = merged;
-        this.imageIdx = 0;
-        this._renderImageStage();
-      }
-      if (res.image_query) {
-        const qInput = document.getElementById("ce-img-query");
-        if (qInput) qInput.value = res.image_query;
+      const qInput = document.getElementById("ce-img-query");
+      if (qInput) {
+        qInput.value = prevImgQuery || res.image_query || "";
       }
 
       const label =
         res.provider && res.provider !== "free" && res.provider !== "cache"
           ? `${res.provider_label || "Yapay Zeka"} (şarkı bağlamı)`
           : "Zengin Sözlük";
-      showToast(`Kart ${label} ile güncellendi!`, "success");
+      showToast(`Kart ${label} bağlamıyla güncellendi!`, "success");
       if (this.onChanged) await this.onChanged(updated);
     } catch (err) {
       showToast(err.message || "Detaylandırma başarısız.", "error");
@@ -452,6 +469,7 @@ export class CardEditorModal {
 
     this.saving = true;
     const btn = document.getElementById("ce-save-btn");
+    const prevHtml = btn?.innerHTML || 'Kaydet <span class="kbd kbd-inline kbd-on-primary">Ctrl+S</span>';
     if (btn) {
       btn.disabled = true;
       btn.textContent = "Kaydediliyor...";
@@ -477,7 +495,7 @@ export class CardEditorModal {
       this.saving = false;
       if (btn) {
         btn.disabled = false;
-        btn.textContent = "Kaydet";
+        btn.innerHTML = prevHtml;
       }
     }
   }
@@ -485,11 +503,12 @@ export class CardEditorModal {
   async deleteCard() {
     if (!this.card) return;
     if (!window.confirm(`"${this.card.word}" kartını silmek istiyor musunuz?`)) return;
+    const deletedId = this.card.id;
     try {
-      await apiFetch(`/api/cards/${this.card.id}`, { method: "DELETE" });
+      await apiFetch(`/api/cards/${deletedId}`, { method: "DELETE" });
       showToast("Kart silindi.", "success");
       this.close();
-      if (this.onChanged) await this.onChanged(null);
+      if (this.onChanged) await this.onChanged(null, { deletedId });
     } catch (err) {
       showToast(err.message || "Kart silinemedi.", "error");
     }

@@ -98,3 +98,286 @@ def test_js_and_python_normalize_parity():
         py_val = dictation_engine.normalize(raw, strip_accents=True)
         assert py_val == expected, f"Python mismatch for {raw!r}: {py_val!r} != {expected!r}"
         assert js_val == py_val, f"JS/Python parity mismatch for {raw!r}: js={js_val!r} py={py_val!r}"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node not installed")
+def test_all_js_modules_have_valid_syntax():
+    for js_file in sorted((STATIC / "js").glob("*.js")):
+        proc = subprocess.run(
+            ["node", "--check", str(js_file)],
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, f"Syntax error in {js_file.name}: {proc.stderr}"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node not installed")
+def test_flashcards_review_and_list_keyboard_shortcuts():
+    flashcards_js = (STATIC / "js" / "flashcards.js").as_uri()
+    script = f"""
+import assert from 'node:assert/strict';
+
+const listeners = new Map();
+function makeClassList(initial = []) {{
+  const set = new Set(initial);
+  return {{
+    add: (...cls) => cls.forEach((c) => set.add(c)),
+    remove: (...cls) => cls.forEach((c) => set.delete(c)),
+    toggle: (c, force) => (force === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : force ? set.add(c) : set.delete(c)),
+    contains: (c) => set.has(c),
+  }};
+}}
+function makeEl(id, {{ tagName = 'DIV', classes = [] }} = {{}}) {{
+  const el = {{
+    id,
+    tagName,
+    className: '',
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    disabled: false,
+    dataset: {{}},
+    classList: makeClassList(classes),
+    addEventListener: () => {{}},
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    appendChild: () => {{}},
+    remove: () => {{}},
+    setAttribute: () => {{}},
+    hasAttribute: () => false,
+    scrollIntoView: () => {{}},
+    focus: () => {{ globalThis.document.activeElement = el; }},
+    blur: () => {{ globalThis.document.activeElement = null; }},
+  }};
+  return el;
+}}
+
+const elements = new Map([
+  ['view-flashcards', makeEl('view-flashcards', {{ classes: ['active'] }})],
+  ['card-editor-modal', makeEl('card-editor-modal', {{ classes: ['hidden'] }})],
+  ['settings-modal', makeEl('settings-modal', {{ classes: ['hidden'] }})],
+  ['summary-modal', makeEl('summary-modal', {{ classes: ['hidden'] }})],
+  ['word-popover', makeEl('word-popover', {{ classes: ['hidden'] }})],
+  ['deck-cards-view', makeEl('deck-cards-view')],
+  ['deck-review-view', makeEl('deck-review-view', {{ classes: ['hidden'] }})],
+  ['deck-quiz-view', makeEl('deck-quiz-view', {{ classes: ['hidden'] }})],
+  ['deck-cards-list', makeEl('deck-cards-list')],
+  ['deck-list', makeEl('deck-list')],
+  ['active-deck-title', makeEl('active-deck-title')],
+  ['active-deck-meta', makeEl('active-deck-meta')],
+  ['card-word-input', makeEl('card-word-input', {{ tagName: 'INPUT' }})],
+  ['cards-shortcuts-bar', makeEl('cards-shortcuts-bar')],
+  ['btn-start-quiz', makeEl('btn-start-quiz', {{ tagName: 'BUTTON' }})],
+  ['btn-start-review', makeEl('btn-start-review', {{ tagName: 'BUTTON' }})],
+  ['btn-back-to-cards', makeEl('btn-back-to-cards', {{ tagName: 'BUTTON' }})],
+  ['btn-rename-deck', makeEl('btn-rename-deck', {{ tagName: 'BUTTON' }})],
+  ['btn-delete-deck', makeEl('btn-delete-deck', {{ tagName: 'BUTTON' }})],
+  ['add-card-form', makeEl('add-card-form', {{ tagName: 'FORM' }})],
+]);
+
+globalThis.document = {{
+  activeElement: null,
+  body: makeEl('body', {{ tagName: 'BODY' }}),
+  getElementById: (id) => elements.get(id) || null,
+  querySelectorAll: () => [],
+  createElement: (tag) => makeEl('', {{ tagName: tag.toUpperCase() }}),
+  addEventListener: (type, fn) => {{
+    if (!listeners.has(type)) listeners.set(type, []);
+    listeners.get(type).push(fn);
+  }},
+}};
+globalThis.HTMLElement = class HTMLElement {{}};
+const spoken = [];
+globalThis.SpeechSynthesisUtterance = class {{
+  constructor(text) {{ this.text = text; }}
+}};
+globalThis.window = {{
+  setTimeout: () => 0,
+  clearTimeout: () => {{}},
+  speechSynthesis: {{
+    cancel: () => {{}},
+    speak: (u) => spoken.push(u.text),
+  }},
+}};
+
+const fetchCalls = [];
+function jsonRes(payload) {{
+  return {{
+    ok: true,
+    status: 200,
+    headers: {{ get: () => 'application/json' }},
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
+  }};
+}}
+globalThis.fetch = async (url, opts = {{}}) => {{
+  fetchCalls.push({{ url, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : null }});
+  if (url === '/api/decks') {{
+    return jsonRes([
+      {{ id: 1, name: 'Deck A', kind: 'manual', card_count: 2, due_count: 2 }},
+      {{ id: 2, name: 'Deck B', kind: 'manual', card_count: 1, due_count: 1 }},
+    ]);
+  }}
+  if (url === '/api/decks/1/review') {{
+    return jsonRes([
+      {{ id: 10, word: 'ephemeral', meaning: 'gecici', sentence: 'ephemeral light', box: 0, examples: [] }},
+      {{ id: 11, word: 'resilient', meaning: 'dayanikli', sentence: 'stay resilient', box: 1, examples: [] }},
+    ]);
+  }}
+  if (url.endsWith('/cards')) {{
+    return jsonRes([
+      {{ id: 10, word: 'ephemeral', meaning: 'gecici', sentence: 'ephemeral light', box: 0, examples: [] }},
+      {{ id: 11, word: 'resilient', meaning: 'dayanikli', sentence: 'stay resilient', box: 1, examples: [] }},
+    ]);
+  }}
+  if (url.includes('/rate')) {{
+    await new Promise((r) => setTimeout(r, 10));
+    return jsonRes({{ ok: true }});
+  }}
+  return jsonRes({{}});
+}};
+
+const {{ FlashcardsView }} = await import('{flashcards_js}');
+const openedCards = [];
+const fc = new FlashcardsView({{ onOpenCardEditor: (c) => openedCards.push(c.id) }});
+fc.decks = [
+  {{ id: 1, name: 'Deck A', kind: 'manual', card_count: 2, due_count: 2 }},
+  {{ id: 2, name: 'Deck B', kind: 'manual', card_count: 1, due_count: 1 }},
+];
+fc.activeDeckId = 1;
+fc.cards = [
+  {{ id: 10, word: 'ephemeral', meaning: 'gecici', box: 0 }},
+  {{ id: 11, word: 'resilient', meaning: 'dayanikli', box: 1 }},
+];
+
+function fireKey(key, extra = {{}}) {{
+  let prevented = false;
+  const ev = {{
+    key,
+    code: extra.code || (key === ' ' ? 'Space' : key),
+    ctrlKey: Boolean(extra.ctrlKey),
+    metaKey: Boolean(extra.metaKey),
+    altKey: Boolean(extra.altKey),
+    shiftKey: Boolean(extra.shiftKey),
+    target: extra.target || globalThis.document.body,
+    preventDefault: () => {{ prevented = true; }},
+  }};
+  for (const fn of listeners.get('keydown') || []) fn(ev);
+  return prevented;
+}}
+
+// 1. Card list shortcuts: ArrowDown, Enter, D, N, Esc, ArrowRight/ArrowLeft (deck switch), R
+assert.equal(fireKey('ArrowDown'), true);
+assert.equal(fc.selectedCardIdx, 0);
+assert.equal(fireKey('d'), true);
+assert.deepEqual(spoken, ['ephemeral']);
+assert.equal(fireKey('Enter'), true);
+assert.deepEqual(openedCards, [10]);
+assert.equal(fireKey('n'), true);
+assert.equal(globalThis.document.activeElement, elements.get('card-word-input'));
+globalThis.document.activeElement = null;
+assert.equal(fireKey('Escape'), true);
+assert.equal(fc.selectedCardIdx, -1);
+assert.equal(fireKey('ArrowRight'), true);
+await new Promise((r) => setTimeout(r, 10));
+assert.equal(fc.activeDeckId, 2);
+assert.equal(fireKey('ArrowLeft'), true);
+await new Promise((r) => setTimeout(r, 10));
+assert.equal(fc.activeDeckId, 1);
+
+// 2. Review mode shortcuts: R starts review
+assert.equal(fireKey('r'), true);
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(fc.inReviewMode, true);
+assert.equal(fc.reviewQueue.length, 2);
+assert.equal(fc.reviewRevealed, false);
+
+// Pressing 1/ArrowLeft BEFORE revealing must NOT rate
+fireKey('1');
+fireKey('ArrowLeft');
+assert.equal(fetchCalls.filter((c) => c.url.includes('/rate')).length, 0);
+
+// Tab postpones first card to end of queue
+assert.equal(fireKey('Tab'), true);
+assert.equal(fc.reviewQueue[0].id, 11);
+assert.equal(fc.reviewQueue[1].id, 10);
+
+// D pronounces current review card
+assert.equal(fireKey('d'), true);
+assert.equal(spoken[spoken.length - 1], 'resilient');
+
+// E opens card editor for current review card
+assert.equal(fireKey('e'), true);
+assert.equal(openedCards[openedCards.length - 1], 11);
+
+// Modal open blocks review shortcuts
+elements.get('card-editor-modal').classList.remove('hidden');
+assert.equal(fireKey(' ', {{ code: 'Space' }}), false);
+assert.equal(fc.reviewRevealed, false);
+elements.get('card-editor-modal').classList.add('hidden');
+
+// Live edited card sync updates review card in place
+fc.syncEditedCard({{ id: 11, meaning: 'direncli' }});
+assert.equal(fc.reviewQueue[0].meaning, 'direncli');
+
+// Enter reveals, Space flips back, Space reveals again
+assert.equal(fireKey('Enter'), true);
+assert.equal(fc.reviewRevealed, true);
+assert.equal(fireKey(' ', {{ code: 'Space' }}), true);
+assert.equal(fc.reviewRevealed, false);
+assert.equal(fireKey(' ', {{ code: 'Space' }}), true);
+assert.equal(fc.reviewRevealed, true);
+
+// Rapid double ArrowRight must only rate ONCE (in-flight guard)
+assert.equal(fireKey('ArrowRight'), true);
+assert.equal(fireKey('ArrowRight'), false);
+await new Promise((r) => setTimeout(r, 30));
+let rateCalls = fetchCalls.filter((c) => c.url.includes('/rate'));
+assert.equal(rateCalls.length, 1);
+assert.equal(rateCalls[0].url, '/api/cards/11/rate');
+assert.equal(rateCalls[0].body.rating, 'good');
+assert.equal(fc.reviewIndex, 1);
+assert.equal(fc.reviewRevealed, false);
+
+// Reveal second card and rate with Numpad1 ('again')
+assert.equal(fireKey('Enter'), true);
+assert.equal(fireKey('End', {{ code: 'Numpad1' }}), true);
+await new Promise((r) => setTimeout(r, 30));
+rateCalls = fetchCalls.filter((c) => c.url.includes('/rate'));
+assert.equal(rateCalls.length, 2);
+assert.equal(rateCalls[1].url, '/api/cards/10/rate');
+assert.equal(rateCalls[1].body.rating, 'again');
+assert.equal(fc.reviewIndex, 2);
+
+// Enter on completed review screen returns to card list
+assert.equal(fireKey('Enter'), true);
+assert.equal(fc.inReviewMode, false);
+
+// 3. Quiz mode shortcuts: choice 1-4, H hint, Alt+H inside input, Esc exit
+fc.inQuizMode = true;
+fc.quiz.allCards = [{{ id: 10, word: 'ephemeral', meaning: 'gecici', display_meaning: 'gecici', box: 0, choices: ['gecici', 'kalici', 'hizli', 'yavas'] }}];
+fc.quiz.queue = [...fc.quiz.allCards];
+fc.quiz.mode = 'choice';
+fc.quiz.index = 0;
+fc.quiz.answered = false;
+fc.quiz.hintLevel = 0;
+
+assert.equal(fireKey('h'), true);
+assert.equal(fc.quiz.hintLevel, 1);
+assert.equal(fireKey('h', {{ altKey: true, target: elements.get('card-word-input') }}), true);
+assert.equal(fc.quiz.hintLevel, 2);
+assert.equal(fireKey('1'), true);
+assert.equal(fc.quiz.answered, true);
+assert.equal(fc.quiz.correctCount, 1);
+assert.equal(fireKey('Escape'), true);
+assert.equal(fc.inQuizMode, false);
+
+console.log('SHORTCUTS_OK');
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Shortcut test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "SHORTCUTS_OK" in proc.stdout

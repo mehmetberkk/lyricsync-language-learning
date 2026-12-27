@@ -66,7 +66,8 @@ class LyricSyncApp {
     });
 
     this.cardEditor = new CardEditorModal({
-      onChanged: async () => {
+      onChanged: async (updatedCard, meta = {}) => {
+        this.flashcards.syncEditedCard(updatedCard, meta);
         await Promise.all([
           this.flashcards.refreshDecks({ reloadCards: true }),
           this.playlists.refresh({ keepSelection: true }),
@@ -452,7 +453,7 @@ class LyricSyncApp {
   _detectProviderHint(key) {
     const k = (key || "").trim();
     if (!k) return "";
-    if (k.startsWith("AIza")) return "Google Gemini";
+    if (k.startsWith("AIza") || k.startsWith("AQ.")) return "Google Gemini";
     if (k.startsWith("sk-ant-")) return "Anthropic (Claude)";
     if (k.startsWith("sk-or-")) return "OpenRouter";
     if (k.startsWith("gsk_")) return "Groq";
@@ -528,8 +529,6 @@ class LyricSyncApp {
       if (keyInput) keyInput.value = "";
       document.getElementById("set-target-lang").value = this.settings.target_lang || "tr";
       document.getElementById("set-strict-accents").value = this.settings.strict_accents || "false";
-      const aiImgEl = document.getElementById("set-ai-auto-image");
-      if (aiImgEl) aiImgEl.value = this.settings.ai_auto_image || "false";
       const aiTextEl = document.getElementById("set-ai-auto-text");
       if (aiTextEl) aiTextEl.value = this.settings.ai_auto_text || "auto";
       document.getElementById("settings-spotify-logout")?.classList.toggle("hidden", !this.spotifyConnected);
@@ -592,7 +591,7 @@ class LyricSyncApp {
           ai_base_url: document.getElementById("set-ai-base-url")?.value.trim() || "",
           target_lang: document.getElementById("set-target-lang").value,
           strict_accents: document.getElementById("set-strict-accents").value,
-          ai_auto_image: document.getElementById("set-ai-auto-image")?.value || "false",
+          ai_auto_image: "false",
           ai_auto_text: document.getElementById("set-ai-auto-text")?.value || "auto",
         };
         const aiKey = document.getElementById("set-ai-api-key")?.value.trim() || "";

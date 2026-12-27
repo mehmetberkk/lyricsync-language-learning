@@ -15,10 +15,12 @@ export class FlashcardsView {
     this.decks = [];
     this.activeDeckId = null;
     this.cards = [];
+    this.selectedCardIdx = -1;
     this.reviewQueue = [];
     this.reviewIndex = 0;
     this.reviewRevealed = false;
     this.inReviewMode = false;
+    this.ratingInFlight = false;
     this.inQuizMode = false;
     this.quiz = {
       scopeAll: false,
@@ -145,46 +147,382 @@ export class FlashcardsView {
       }
     });
 
-    // Review & Quiz keyboard shortcuts
-    document.addEventListener("keydown", (ev) => {
-      const view = document.getElementById("view-flashcards");
-      if (!view || !view.classList.contains("active")) return;
-      const tag = (ev.target?.tagName || "").toUpperCase();
+    // Card list, Review & Quiz keyboard shortcuts
+    document.addEventListener("keydown", (ev) => this._handleKeydown(ev));
+  }
 
-      if (this.inQuizMode) {
-        if (this.quiz.answered && ev.key === "Enter") {
-          ev.preventDefault();
-          this.nextQuizQuestion();
-          return;
-        }
-        if (
-          !this.quiz.answered &&
-          this.quiz.mode === "choice" &&
-          tag !== "INPUT" &&
-          tag !== "TEXTAREA" &&
-          ["1", "2", "3", "4"].includes(ev.key)
-        ) {
-          const idx = Number(ev.key) - 1;
-          const card = this.quiz.queue[this.quiz.index];
-          if (card?.choices?.[idx]) {
-            ev.preventDefault();
-            this.submitQuizChoice(card.choices[idx]);
-          }
-        }
-        return;
+  _hasBlockingModalOpen() {
+    return ["card-editor-modal", "settings-modal", "summary-modal", "word-popover"].some((id) => {
+      const el = document.getElementById(id);
+      return el && !el.classList.contains("hidden");
+    });
+  }
+
+  _isEditableTarget(target) {
+    if (!target) return false;
+    const tag = (target.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(target.isContentEditable);
+  }
+
+  _getDigitKey(ev) {
+    if (ev.shiftKey) return "";
+    if (["1", "2", "3", "4"].includes(ev.key)) return ev.key;
+    if (ev.code === "Digit1" || ev.code === "Numpad1") return "1";
+    if (ev.code === "Digit2" || ev.code === "Numpad2") return "2";
+    if (ev.code === "Digit3" || ev.code === "Numpad3") return "3";
+    if (ev.code === "Digit4" || ev.code === "Numpad4") return "4";
+    return "";
+  }
+
+  _blurFocusedButton() {
+    if (document.activeElement instanceof HTMLElement && document.activeElement.tagName === "BUTTON") {
+      document.activeElement.blur();
+    }
+  }
+
+  _handleKeydown(ev) {
+    const view = document.getElementById("view-flashcards");
+    if (!view || !view.classList.contains("active")) return;
+    if (this._hasBlockingModalOpen()) return;
+    if (ev.ctrlKey || ev.metaKey) return;
+
+    const isEditable = this._isEditableTarget(ev.target);
+    const keyLower = (ev.key || "").toLowerCase();
+
+    if (this.inQuizMode) {
+      this._handleQuizKeydown(ev, { isEditable, keyLower });
+      return;
+    }
+
+    if (this.inReviewMode) {
+      this._handleReviewKeydown(ev, { isEditable, keyLower });
+      return;
+    }
+
+    this._handleCardListKeydown(ev, { isEditable, keyLower });
+  }
+
+  _handleReviewKeydown(ev, { isEditable, keyLower }) {
+    if (isEditable) {
+      if (ev.key === "Escape" && ev.target instanceof HTMLElement) {
+        ev.preventDefault();
+        ev.target.blur();
       }
+      return;
+    }
+    if (ev.altKey) return;
 
-      if (!this.inReviewMode) return;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      if (ev.code === "Space" && !this.reviewRevealed) {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      this.exitReview();
+      return;
+    }
+
+    // Empty queue or completed review screen
+    if (!this.reviewQueue.length || this.reviewIndex >= this.reviewQueue.length) {
+      if (ev.key === "Enter" || ev.code === "Space") {
+        ev.preventDefault();
+        this.exitReview();
+      }
+      return;
+    }
+
+    const card = this.reviewQueue[this.reviewIndex];
+    if (!card) return;
+
+    if (ev.code === "Space") {
+      ev.preventDefault();
+      this.toggleReviewReveal();
+      return;
+    }
+
+    if (ev.key === "Enter") {
+      if (!this.reviewRevealed) {
         ev.preventDefault();
         this.revealReviewCard();
-      } else if (this.reviewRevealed && ["1", "2", "3"].includes(ev.key)) {
+      } else if (!(ev.target instanceof HTMLElement && ev.target.hasAttribute("data-rate"))) {
         ev.preventDefault();
-        const map = { "1": "again", "2": "hard", "3": "good" };
-        this.rateCurrentCard(map[ev.key]);
+      }
+      return;
+    }
+
+    if (ev.key === "Tab" && !ev.shiftKey) {
+      ev.preventDefault();
+      this.postponeReviewCard();
+      return;
+    }
+
+    if (!ev.shiftKey && (keyLower === "d" || keyLower === "s")) {
+      ev.preventDefault();
+      this._speakWord(card.word);
+      return;
+    }
+
+    if (!ev.shiftKey && keyLower === "e") {
+      ev.preventDefault();
+      this.editCurrentReviewCard();
+      return;
+    }
+
+    if (this.reviewRevealed && !this.ratingInFlight) {
+      const digit = this._getDigitKey(ev);
+      if (digit === "1" || ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        this.rateCurrentCard("again");
+      } else if (digit === "2" || ev.key === "ArrowDown") {
+        ev.preventDefault();
+        this.rateCurrentCard("hard");
+      } else if (digit === "3" || ev.key === "ArrowRight") {
+        ev.preventDefault();
+        this.rateCurrentCard("good");
+      }
+    }
+  }
+
+  _handleQuizKeydown(ev, { isEditable, keyLower }) {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      this.exitStudyModes();
+      return;
+    }
+
+    if (!this.quiz.allCards.length) {
+      if (!isEditable && ev.key === "Enter") {
+        ev.preventDefault();
+        this.exitStudyModes();
+      }
+      return;
+    }
+
+    // Quiz summary screen
+    if (this.quiz.index >= this.quiz.queue.length) {
+      if (isEditable || ev.altKey || ev.shiftKey) return;
+      if (keyLower === "r") {
+        ev.preventDefault();
+        this._beginQuizRound(this.quiz.allCards);
+      } else if (keyLower === "m" && this.quiz.missedCards.length) {
+        ev.preventDefault();
+        this.startQuiz({ scopeAll: this.quiz.scopeAll, customCards: [...this.quiz.missedCards] });
+      }
+      return;
+    }
+
+    const card = this.quiz.queue[this.quiz.index];
+    if (!card) return;
+
+    // Alt shortcuts work even while typing in the quiz answer input
+    if (ev.altKey && !ev.shiftKey) {
+      if (keyLower === "h" && !this.quiz.answered) {
+        ev.preventDefault();
+        this.revealQuizHint();
+        return;
+      }
+      if (keyLower === "d" && this.quiz.mode !== "word") {
+        ev.preventDefault();
+        this._speakWord(card.word);
+        return;
+      }
+      if (keyLower === "a" && !this.quiz.answered) {
+        ev.preventDefault();
+        this.submitQuizAnswer("", { skipped: true });
+        return;
+      }
+      return;
+    }
+
+    if (this.quiz.answered) {
+      if (ev.key === "Enter") {
+        const activeId = ev.target?.id || "";
+        if (activeId === "quiz-override-btn" || activeId === "quiz-speak-btn") return;
+        ev.preventDefault();
+        this.nextQuizQuestion();
+        return;
+      }
+      if (isEditable) return;
+      if (ev.code === "Space") {
+        ev.preventDefault();
+        this.nextQuizQuestion();
+        return;
+      }
+      if (!ev.shiftKey && keyLower === "d" && this.quiz.mode !== "word") {
+        ev.preventDefault();
+        this._speakWord(card.word);
+        return;
+      }
+      if (!ev.shiftKey && keyLower === "e" && !this.quiz.lastResult?.accepted && this.quiz.lastInput) {
+        ev.preventDefault();
+        this.overrideCurrentQuizAsCorrect();
+      }
+      return;
+    }
+
+    if (isEditable) return;
+
+    if (this.quiz.mode === "choice") {
+      const digit = this._getDigitKey(ev);
+      if (["1", "2", "3", "4"].includes(digit)) {
+        const idx = Number(digit) - 1;
+        if (card.choices?.[idx]) {
+          ev.preventDefault();
+          this.submitQuizChoice(card.choices[idx]);
+          return;
+        }
+      }
+    }
+
+    if (!ev.shiftKey && keyLower === "h") {
+      ev.preventDefault();
+      this.revealQuizHint();
+    } else if (!ev.shiftKey && keyLower === "d" && this.quiz.mode !== "word") {
+      ev.preventDefault();
+      this._speakWord(card.word);
+    } else if (ev.key === "Tab" && !ev.shiftKey) {
+      ev.preventDefault();
+      this.submitQuizAnswer("", { skipped: true });
+    }
+  }
+
+  _handleCardListKeydown(ev, { isEditable, keyLower }) {
+    if (isEditable) {
+      if (ev.key === "Escape" && ev.target instanceof HTMLElement) {
+        ev.preventDefault();
+        ev.target.blur();
+      }
+      return;
+    }
+    if (ev.altKey || ev.shiftKey) return;
+
+    if (ev.key === "Escape") {
+      if (this.selectedCardIdx !== -1) {
+        ev.preventDefault();
+        this.selectedCardIdx = -1;
+        this._syncSelectedCardRow();
+      }
+      return;
+    }
+
+    if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+      if (this.decks.length > 1) {
+        ev.preventDefault();
+        this.stepDeck(ev.key === "ArrowRight" ? 1 : -1);
+      }
+      return;
+    }
+
+    if (ev.key === "ArrowDown" || keyLower === "j") {
+      if (this.cards.length) {
+        ev.preventDefault();
+        this.stepSelectedCard(1);
+      }
+      return;
+    }
+
+    if (ev.key === "ArrowUp" || keyLower === "k") {
+      if (this.cards.length) {
+        ev.preventDefault();
+        this.stepSelectedCard(-1);
+      }
+      return;
+    }
+
+    if (ev.key === "Enter") {
+      const card = this.selectedCardIdx >= 0 ? this.cards[this.selectedCardIdx] : null;
+      if (card && !(ev.target instanceof HTMLElement && ev.target.tagName === "BUTTON")) {
+        ev.preventDefault();
+        if (this.onOpenCardEditor) this.onOpenCardEditor(card);
+      }
+      return;
+    }
+
+    if (keyLower === "d") {
+      const card = this.selectedCardIdx >= 0 ? this.cards[this.selectedCardIdx] : null;
+      if (card) {
+        ev.preventDefault();
+        this._speakWord(card.word);
+      }
+      return;
+    }
+
+    if (keyLower === "r" && this.activeDeckId) {
+      ev.preventDefault();
+      this.startReview();
+      return;
+    }
+
+    if (keyLower === "q" && this.activeDeckId && this.cards.length) {
+      ev.preventDefault();
+      this.startQuiz({ scopeAll: false });
+      return;
+    }
+
+    if (keyLower === "n" && this.activeDeckId) {
+      ev.preventDefault();
+      const inp = document.getElementById("card-word-input");
+      if (inp) {
+        inp.focus();
+        inp.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+  }
+
+  stepDeck(delta) {
+    if (!this.decks.length) return;
+    const curIdx = this.decks.findIndex((d) => d.id === this.activeDeckId);
+    const nextIdx =
+      curIdx < 0
+        ? 0
+        : (curIdx + delta + this.decks.length) % this.decks.length;
+    this._blurFocusedButton();
+    this.selectDeck(this.decks[nextIdx].id);
+  }
+
+  stepSelectedCard(delta) {
+    if (!this.cards.length) return;
+    this._blurFocusedButton();
+    if (this.selectedCardIdx < 0) {
+      this.selectedCardIdx = delta >= 0 ? 0 : this.cards.length - 1;
+    } else {
+      this.selectedCardIdx = (this.selectedCardIdx + delta + this.cards.length) % this.cards.length;
+    }
+    this._syncSelectedCardRow({ scroll: true });
+  }
+
+  _syncSelectedCardRow({ scroll = false } = {}) {
+    const list = document.getElementById("deck-cards-list");
+    if (!list) return;
+    const rows = Array.from(list.querySelectorAll(".fc-row[data-card-id]"));
+    rows.forEach((row, idx) => {
+      const active = idx === this.selectedCardIdx;
+      row.classList.toggle("fc-row-selected", active);
+      row.setAttribute("aria-selected", active ? "true" : "false");
+      if (active && scroll) {
+        row.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
     });
+  }
+
+  syncEditedCard(updatedCard, { deletedId = null } = {}) {
+    if (deletedId != null) {
+      const rIdx = this.reviewQueue.findIndex((c) => c.id === deletedId);
+      if (rIdx !== -1) {
+        this.reviewQueue.splice(rIdx, 1);
+        if (rIdx < this.reviewIndex) {
+          this.reviewIndex = Math.max(0, this.reviewIndex - 1);
+        } else if (rIdx === this.reviewIndex) {
+          this.reviewRevealed = false;
+        }
+        if (this.inReviewMode) this._renderReviewCard();
+      }
+      return;
+    }
+    if (!updatedCard?.id) return;
+    const rIdx = this.reviewQueue.findIndex((c) => c.id === updatedCard.id);
+    if (rIdx !== -1) {
+      this.reviewQueue[rIdx] = { ...this.reviewQueue[rIdx], ...updatedCard };
+      if (this.inReviewMode && rIdx === this.reviewIndex) {
+        this._renderReviewCard();
+      }
+    }
   }
 
   async refreshDecks({ reloadCards = true, selectDeckId = null } = {}) {
@@ -251,6 +589,7 @@ export class FlashcardsView {
 
   async selectDeck(deckId) {
     this.activeDeckId = deckId;
+    this.selectedCardIdx = -1;
     this.inReviewMode = false;
     this.inQuizMode = false;
     this._renderDeckList();
@@ -259,6 +598,7 @@ export class FlashcardsView {
     document.getElementById("deck-review-view")?.classList.add("hidden");
     document.getElementById("deck-quiz-view")?.classList.add("hidden");
     document.getElementById("add-card-form")?.classList.remove("hidden");
+    document.getElementById("cards-shortcuts-bar")?.classList.remove("hidden");
     await this.loadCards(deckId);
   }
 
@@ -292,9 +632,18 @@ export class FlashcardsView {
   }
 
   _renderEmptyDetail() {
+    this.selectedCardIdx = -1;
     document.getElementById("active-deck-title").textContent = "Bir deste seçin";
     document.getElementById("active-deck-meta").textContent = "";
-    ["btn-start-quiz", "btn-start-review", "btn-back-to-cards", "btn-rename-deck", "btn-delete-deck", "add-card-form"].forEach((id) => {
+    [
+      "btn-start-quiz",
+      "btn-start-review",
+      "btn-back-to-cards",
+      "btn-rename-deck",
+      "btn-delete-deck",
+      "add-card-form",
+      "cards-shortcuts-bar",
+    ].forEach((id) => {
       document.getElementById(id)?.classList.add("hidden");
     });
     const list = document.getElementById("deck-cards-list");
@@ -316,16 +665,21 @@ export class FlashcardsView {
     const list = document.getElementById("deck-cards-list");
     if (!list) return;
     if (!this.cards.length) {
+      this.selectedCardIdx = -1;
       list.innerHTML = `<div class="empty-stage" style="padding:32px 12px;"><p>Bu destede henüz kart yok. Yukarıdaki formdan manuel kart ekleyebilirsiniz.</p></div>`;
       return;
     }
+    if (this.selectedCardIdx >= this.cards.length) {
+      this.selectedCardIdx = this.cards.length - 1;
+    }
 
     list.innerHTML = this.cards
-      .map((c) => {
+      .map((c, idx) => {
         const examples = Array.isArray(c.examples) ? c.examples : [];
         const hasImg = Boolean(c.image_url);
+        const isSelected = idx === this.selectedCardIdx;
         return `
-      <div class="fc-row fc-row-rich ${hasImg ? "" : "no-img"}" data-card-id="${c.id}">
+      <div class="fc-row fc-row-rich ${hasImg ? "" : "no-img"} ${isSelected ? "fc-row-selected" : ""}" data-card-id="${c.id}" data-card-idx="${idx}" aria-selected="${isSelected ? "true" : "false"}">
         ${
           hasImg
             ? `<img class="fc-thumb" src="${escapeHtml(c.image_url)}" alt="${escapeHtml(c.word)}" loading="lazy" />`
@@ -355,7 +709,7 @@ export class FlashcardsView {
           }
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;">
-          <button type="button" class="btn btn-primary btn-sm" data-enrich-card="${c.id}" title="Şarkı bağlamıyla anlam, çeviri, örnekler ve görsel üret">Detaylandır</button>
+          <button type="button" class="btn btn-primary btn-sm" data-enrich-card="${c.id}" title="Şarkı bağlamıyla anlam, çeviri ve örnek cümleler üret (görsel üretmez)">Detaylandır</button>
           <button type="button" class="btn btn-sm" data-edit-card="${c.id}" title="Kartı büyüt, düzenle ve görseli oklarla seç">Düzenle / Görsel</button>
           <button type="button" class="btn btn-danger btn-sm" data-del-card="${c.id}">Sil</button>
         </div>
@@ -368,6 +722,8 @@ export class FlashcardsView {
     list.querySelectorAll(".fc-row[data-card-id]").forEach((row) => {
       row.addEventListener("click", (ev) => {
         if (ev.target.closest("button")) return;
+        this.selectedCardIdx = Number(row.dataset.cardIdx);
+        this._syncSelectedCardRow();
         const id = Number(row.dataset.cardId);
         const card = this.cards.find((c) => c.id === id);
         if (card && this.onOpenCardEditor) this.onOpenCardEditor(card);
@@ -383,13 +739,13 @@ export class FlashcardsView {
         try {
           const res = await apiFetch(`/api/cards/${id}/enrich`, {
             method: "POST",
-            body: { overwrite_meaning: true },
+            body: { overwrite_meaning: true, generate_ai_image: false },
           });
           const label =
             res.provider && res.provider !== "free" && res.provider !== "cache"
               ? `${res.provider_label || "Yapay Zeka"} (şarkı bağlamı)`
               : "Zengin Sözlük";
-          showToast(`Kart ${label} ile güncellendi!`, "success");
+          showToast(`Kart ${label} bağlamıyla güncellendi!`, "success");
           await this.loadCards(this.activeDeckId);
           if (this.onWordsChanged) this.onWordsChanged();
         } catch (err) {
@@ -430,10 +786,12 @@ export class FlashcardsView {
 
   async startReview() {
     if (!this.activeDeckId) return;
+    this._blurFocusedButton();
     try {
       this.reviewQueue = await apiFetch(`/api/decks/${this.activeDeckId}/review`);
       this.reviewIndex = 0;
       this.reviewRevealed = false;
+      this.ratingInFlight = false;
       this.inReviewMode = true;
       this.inQuizMode = false;
       document.getElementById("deck-cards-view")?.classList.add("hidden");
@@ -451,8 +809,10 @@ export class FlashcardsView {
   }
 
   exitStudyModes() {
+    this._blurFocusedButton();
     this.inReviewMode = false;
     this.inQuizMode = false;
+    this.ratingInFlight = false;
     document.getElementById("deck-cards-view")?.classList.remove("hidden");
     document.getElementById("deck-review-view")?.classList.add("hidden");
     document.getElementById("deck-quiz-view")?.classList.add("hidden");
@@ -461,21 +821,53 @@ export class FlashcardsView {
   }
 
   revealReviewCard() {
+    if (this.reviewRevealed) return;
     this.reviewRevealed = true;
     this._renderReviewCard();
   }
 
+  toggleReviewReveal() {
+    this.reviewRevealed = !this.reviewRevealed;
+    this._renderReviewCard();
+  }
+
+  postponeReviewCard() {
+    if (this.ratingInFlight || this.reviewIndex >= this.reviewQueue.length - 1) return;
+    const [card] = this.reviewQueue.splice(this.reviewIndex, 1);
+    if (!card) return;
+    this.reviewQueue.push(card);
+    this.reviewRevealed = false;
+    showToast(`"${card.word}" oturum sonuna bırakıldı.`, "info", 2000);
+    this._renderReviewCard();
+  }
+
+  editCurrentReviewCard() {
+    const card = this.reviewQueue[this.reviewIndex];
+    if (card && this.onOpenCardEditor) {
+      this.onOpenCardEditor(card);
+    }
+  }
+
   async rateCurrentCard(rating) {
     const card = this.reviewQueue[this.reviewIndex];
-    if (!card) return;
+    if (!card || this.ratingInFlight) return;
+    this.ratingInFlight = true;
+    document.querySelectorAll("#deck-review-view [data-rate]").forEach((b) => {
+      b.disabled = true;
+    });
     try {
       await apiFetch(`/api/cards/${card.id}/rate`, { method: "POST", body: { rating } });
       this.reviewIndex += 1;
       this.reviewRevealed = false;
-      await this.refreshDecks();
+      await this.refreshDecks({ reloadCards: false });
       this._renderReviewCard();
     } catch (err) {
       showToast(err.message || "Değerlendirme kaydedilemedi.", "error");
+      document.querySelectorAll("#deck-review-view [data-rate]").forEach((b) => {
+        b.disabled = false;
+      });
+    } finally {
+      this.ratingInFlight = false;
     }
   }
 
@@ -488,7 +880,7 @@ export class FlashcardsView {
         <div class="empty-stage">
           <h3>Tekrar edilecek kart yok</h3>
           <p>Bu destede şu an vadesi gelmiş kart bulunmuyor. Harika gidiyorsun!</p>
-          <button class="btn btn-primary" id="rev-done-back" type="button">Kart Listesine Dön</button>
+          <button class="btn btn-primary" id="rev-done-back" type="button">Kart Listesine Dön <span class="kbd kbd-inline kbd-on-primary">Enter</span></button>
         </div>
       `;
       document.getElementById("rev-done-back")?.addEventListener("click", () => this.exitReview());
@@ -500,7 +892,7 @@ export class FlashcardsView {
         <div class="empty-stage">
           <h3>Tekrar Oturumu Tamamlandı</h3>
           <p>Bu destedeki ${this.reviewQueue.length} kartın tamamını gözden geçirdin.</p>
-          <button class="btn btn-primary" id="rev-done-back" type="button">Kart Listesine Dön</button>
+          <button class="btn btn-primary" id="rev-done-back" type="button">Kart Listesine Dön <span class="kbd kbd-inline kbd-on-primary">Enter</span></button>
         </div>
       `;
       document.getElementById("rev-done-back")?.addEventListener("click", () => this.exitReview());
@@ -509,47 +901,100 @@ export class FlashcardsView {
 
     const card = this.reviewQueue[this.reviewIndex];
     const examples = Array.isArray(card.examples) ? card.examples : [];
+    const progressPct = Math.round((this.reviewIndex / this.reviewQueue.length) * 100);
+    const canPostpone = this.reviewIndex < this.reviewQueue.length - 1;
+
     view.innerHTML = `
-      <div class="review-card">
-        <div class="deck-sub">Kart ${this.reviewIndex + 1} / ${this.reviewQueue.length} · Kutu ${card.box}/4</div>
-        <h3 class="review-word">${escapeHtml(card.word)}</h3>
-        ${card.sentence ? `<p class="review-sentence">"${escapeHtml(card.sentence)}"</p>` : ""}
-        ${
-          this.reviewRevealed
-            ? `
-            ${card.image_url ? `<img class="review-image" src="${escapeHtml(card.image_url)}" alt="${escapeHtml(card.word)}" />` : ""}
-            <div class="review-meaning-box">${card.meaning ? escapeHtml(card.meaning) : "Anlam girilmemiş"}</div>
-            ${card.details ? `<p class="review-details">${escapeHtml(card.details)}</p>` : ""}
-            ${
-              examples.length
-                ? `<div class="fc-examples" style="text-align:left;">${examples
-                    .map(
-                      (ex) => `
-                    <div class="fc-example-item ${ex.from_song ? "fc-song-example" : ""}">
-                      ${ex.from_song ? `<div class="fc-song-badge">♪ Şarkıdaki Cümle</div>` : ""}
-                      <div class="fc-example-en">• ${escapeHtml(ex.text || "")}</div>
-                      ${ex.translation ? `<div class="fc-example-tr">${escapeHtml(ex.translation)}</div>` : ""}
-                    </div>`
-                    )
-                    .join("")}</div>`
-                : ""
-            }
-            <div class="rate-row">
-              <button type="button" class="btn btn-danger" data-rate="again">Tekrar (1)<br><small>10 dk</small></button>
-              <button type="button" class="btn btn-amber" data-rate="hard">Zor (2)<br><small>1 gün</small></button>
-              <button type="button" class="btn btn-primary" data-rate="good">İyi (3)<br><small>3+ gün</small></button>
+      <div class="review-shell">
+        <div class="quiz-progress-track review-progress-track">
+          <div class="quiz-progress-fill" style="width:${progressPct}%;"></div>
+        </div>
+
+        <div class="review-card">
+          <div class="review-card-top">
+            <span class="deck-sub">Kart <strong>${this.reviewIndex + 1} / ${this.reviewQueue.length}</strong> · Kutu ${card.box}/4</span>
+            <div class="review-card-tools">
+              <button type="button" class="btn btn-sm" id="rev-speak-btn" title="Telaffuzu dinle (D)">Dinle <span class="kbd kbd-inline">D</span></button>
+              <button type="button" class="btn btn-sm" id="rev-edit-btn" title="Kartı düzenle (E)">Düzenle <span class="kbd kbd-inline">E</span></button>
+              <button type="button" class="btn btn-sm" id="rev-postpone-btn" title="Oturum sonuna bırak (Tab)" ${canPostpone ? "" : "disabled"}>Sonraya <span class="kbd kbd-inline">Tab</span></button>
             </div>
-          `
-            : `
-            <div>
-              <button type="button" class="btn btn-primary" id="rev-show-answer">Cevabı Göster (Space)</button>
-            </div>
-          `
-        }
+          </div>
+
+          <h3 class="review-word">${escapeHtml(card.word)}</h3>
+          ${card.sentence ? `<p class="review-sentence">"${escapeHtml(card.sentence)}"</p>` : ""}
+          ${
+            this.reviewRevealed
+              ? `
+              ${card.image_url ? `<img class="review-image" src="${escapeHtml(card.image_url)}" alt="${escapeHtml(card.word)}" />` : ""}
+              <div class="review-meaning-box">${card.meaning ? escapeHtml(card.meaning) : "Anlam girilmemiş"}</div>
+              ${card.details ? `<p class="review-details">${escapeHtml(card.details)}</p>` : ""}
+              ${
+                examples.length
+                  ? `<div class="fc-examples" style="text-align:left;">${examples
+                      .map(
+                        (ex) => `
+                      <div class="fc-example-item ${ex.from_song ? "fc-song-example" : ""}">
+                        ${ex.from_song ? `<div class="fc-song-badge">♪ Şarkıdaki Cümle</div>` : ""}
+                        <div class="fc-example-en">• ${escapeHtml(ex.text || "")}</div>
+                        ${ex.translation ? `<div class="fc-example-tr">${escapeHtml(ex.translation)}</div>` : ""}
+                      </div>`
+                      )
+                      .join("")}</div>`
+                  : ""
+              }
+              <div class="rate-row">
+                <button type="button" class="btn btn-danger review-rate-btn" data-rate="again" title="Tekrar (1 veya Sol Ok)">
+                  <span>Tekrar</span>
+                  <span class="review-rate-meta"><span class="kbd kbd-inline">1</span> <span class="kbd kbd-inline">←</span> · 10 dk</span>
+                </button>
+                <button type="button" class="btn btn-amber review-rate-btn" data-rate="hard" title="Zor (2 veya Aşağı Ok)">
+                  <span>Zor</span>
+                  <span class="review-rate-meta"><span class="kbd kbd-inline">2</span> <span class="kbd kbd-inline">↓</span> · 1 gün</span>
+                </button>
+                <button type="button" class="btn btn-primary review-rate-btn" data-rate="good" title="İyi (3 veya Sağ Ok)">
+                  <span>İyi</span>
+                  <span class="review-rate-meta"><span class="kbd kbd-inline kbd-on-primary">3</span> <span class="kbd kbd-inline kbd-on-primary">→</span> · 3+ gün</span>
+                </button>
+              </div>
+              <div class="review-flip-row">
+                <button type="button" class="btn btn-sm" id="rev-hide-answer" title="Ön yüze çevir (Space)">Ön Yüze Çevir <span class="kbd kbd-inline">Space</span></button>
+              </div>
+            `
+              : `
+              <div>
+                <button type="button" class="btn btn-primary" id="rev-show-answer" title="Cevabı göster (Space veya Enter)">Cevabı Göster <span class="kbd kbd-inline kbd-on-primary">Space</span></button>
+              </div>
+            `
+          }
+        </div>
+
+        <div class="shortcuts-box study-shortcuts-box" aria-label="Kart tekrarı klavye kısayolları">
+          <span><span class="kbd">Space</span> / <span class="kbd">Enter</span> Cevabı göster · çevir</span>
+          <span><span class="kbd">1</span> / <span class="kbd">←</span> Tekrar</span>
+          <span><span class="kbd">2</span> / <span class="kbd">↓</span> Zor</span>
+          <span><span class="kbd">3</span> / <span class="kbd">→</span> İyi</span>
+          <span><span class="kbd">D</span> Dinle</span>
+          <span><span class="kbd">Tab</span> Sonraya bırak</span>
+          <span><span class="kbd">E</span> Düzenle</span>
+          <span><span class="kbd">Esc</span> Kart listesi</span>
+        </div>
       </div>
     `;
 
     document.getElementById("rev-show-answer")?.addEventListener("click", () => this.revealReviewCard());
+    document.getElementById("rev-hide-answer")?.addEventListener("click", () => this.toggleReviewReveal());
+    document.getElementById("rev-speak-btn")?.addEventListener("click", (ev) => {
+      this._speakWord(card.word);
+      ev.currentTarget?.blur();
+    });
+    document.getElementById("rev-edit-btn")?.addEventListener("click", (ev) => {
+      ev.currentTarget?.blur();
+      this.editCurrentReviewCard();
+    });
+    document.getElementById("rev-postpone-btn")?.addEventListener("click", (ev) => {
+      ev.currentTarget?.blur();
+      this.postponeReviewCard();
+    });
     view.querySelectorAll("[data-rate]").forEach((btn) => {
       btn.addEventListener("click", () => this.rateCurrentCard(btn.dataset.rate));
     });
@@ -561,6 +1006,7 @@ export class FlashcardsView {
     if (!scopeAll && !this.activeDeckId && !customCards) {
       scopeAll = true;
     }
+    this._blurFocusedButton();
     this.inReviewMode = false;
     this.inQuizMode = true;
     this.quiz.scopeAll = scopeAll;
@@ -760,6 +1206,12 @@ export class FlashcardsView {
     this._renderQuiz();
   }
 
+  revealQuizHint() {
+    if (this.quiz.answered || this.quiz.hintLevel >= 2) return;
+    this.quiz.hintLevel += 1;
+    this._renderQuiz();
+  }
+
   nextQuizQuestion() {
     if (!this.quiz.answered) return;
     this.quiz.index += 1;
@@ -865,11 +1317,11 @@ export class FlashcardsView {
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:14px;">
             ${
               this.quiz.missedCards.length
-                ? `<button class="btn btn-amber" id="quiz-retry-missed" type="button">Yanlışlarla Tekrar Quiz (${this.quiz.missedCards.length})</button>`
+                ? `<button class="btn btn-amber" id="quiz-retry-missed" type="button" title="Yanlışlarla tekrar quiz (M)">Yanlışlarla Tekrar Quiz (${this.quiz.missedCards.length}) <span class="kbd kbd-inline">M</span></button>`
                 : ""
             }
-            <button class="btn btn-primary" id="quiz-restart-btn" type="button">Yeni Quiz (Karıştır)</button>
-            <button class="btn" id="quiz-done-back" type="button">Kart Listesine Dön</button>
+            <button class="btn btn-primary" id="quiz-restart-btn" type="button" title="Yeni quiz başlat (R)">Yeni Quiz (Karıştır) <span class="kbd kbd-inline kbd-on-primary">R</span></button>
+            <button class="btn" id="quiz-done-back" type="button" title="Kart listesine dön (Esc)">Kart Listesine Dön <span class="kbd kbd-inline">Esc</span></button>
           </div>
         </div>
       `;
@@ -949,7 +1401,7 @@ export class FlashcardsView {
             <span class="deck-sub">Kutu ${card.box}/4</span>
             ${
               this.quiz.mode !== "word"
-                ? `<button type="button" class="btn btn-sm" id="quiz-speak-btn" title="Telaffuzu dinle">Dinle</button>`
+                ? `<button type="button" class="btn btn-sm" id="quiz-speak-btn" title="Telaffuzu dinle (${this.quiz.mode === "choice" ? "D" : "Alt+D"})">Dinle <span class="kbd kbd-inline">${this.quiz.mode === "choice" ? "D" : "Alt+D"}</span></button>`
                 : ""
             }
           </div>
@@ -1076,15 +1528,31 @@ export class FlashcardsView {
                 <div class="quiz-next-row">
                   ${
                     !res?.accepted && this.quiz.lastInput
-                      ? `<button type="button" class="btn btn-amber btn-sm" id="quiz-override-btn">Eş Anlamlıydı — Doğru Say</button>`
+                      ? `<button type="button" class="btn btn-amber btn-sm" id="quiz-override-btn" title="Eş anlamlı olarak doğru say (E)">Eş Anlamlıydı — Doğru Say <span class="kbd kbd-inline">E</span></button>`
                       : ""
                   }
                   <button type="button" class="btn btn-primary" id="quiz-next-btn">
-                    ${this.quiz.index + 1 >= total ? "Sonucu Gör (Enter)" : "Sonraki Soru (Enter)"}
+                    ${this.quiz.index + 1 >= total ? "Sonucu Gör" : "Sonraki Soru"} <span class="kbd kbd-inline kbd-on-primary">Enter</span>
                   </button>
                 </div>
               `
           }
+        </div>
+
+        <div class="shortcuts-box study-shortcuts-box quiz-shortcuts-box" aria-label="Quiz klavye kısayolları">
+          ${
+            this.quiz.mode === "choice"
+              ? `<span><span class="kbd">1–4</span> Şık seç</span>
+                 <span><span class="kbd">H</span> İpucu</span>
+                 <span><span class="kbd">D</span> Dinle</span>
+                 <span><span class="kbd">Tab</span> Bilmiyorum</span>`
+              : `<span><span class="kbd">Enter</span> Kontrol et / Sonraki</span>
+                 <span><span class="kbd">Alt+H</span> İpucu</span>
+                 ${this.quiz.mode !== "word" ? `<span><span class="kbd">Alt+D</span> Dinle</span>` : ""}
+                 <span><span class="kbd">Alt+A</span> Bilmiyorum</span>`
+          }
+          ${this.quiz.answered ? `<span><span class="kbd">Space</span> / <span class="kbd">Enter</span> Sonraki</span>` : ""}
+          <span><span class="kbd">Esc</span> Kart listesi</span>
         </div>
       </div>
     `;
@@ -1112,8 +1580,9 @@ export class FlashcardsView {
       this.quiz.syncSrs = Boolean(ev.target.checked);
     });
 
-    document.getElementById("quiz-speak-btn")?.addEventListener("click", () => {
+    document.getElementById("quiz-speak-btn")?.addEventListener("click", (ev) => {
       this._speakWord(card.word);
+      ev.currentTarget?.blur();
     });
 
     document.getElementById("quiz-answer-form")?.addEventListener("submit", (ev) => {
@@ -1127,10 +1596,7 @@ export class FlashcardsView {
     });
 
     document.getElementById("quiz-hint-btn")?.addEventListener("click", () => {
-      if (this.quiz.hintLevel < 2) {
-        this.quiz.hintLevel += 1;
-        this._renderQuiz();
-      }
+      this.revealQuizHint();
     });
 
     document.getElementById("quiz-skip-btn")?.addEventListener("click", () => {

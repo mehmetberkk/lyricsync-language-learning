@@ -146,6 +146,15 @@ class CaptureBody(BaseModel):
     spotify_track_id: str = ""
     spotify_playlist_id: str | None = None
     auto_enrich: bool = False
+    update_if_exists: bool = False
+
+
+class GenerateWordImageBody(BaseModel):
+    word: str
+    prompt: str = ""
+    meaning: str = ""
+    sentence: str = ""
+    variation: str = ""
 
 
 class PlayTrackBody(BaseModel):
@@ -437,7 +446,8 @@ def add_word_to_spotify_playlist(
             background_tasks.add_task(
                 enrichment_service.enrich_card,
                 int(res["card"]["id"]),
-                generate_ai_image=None,
+                generate_ai_image=False,
+                include_images=False,
                 is_auto=True,
             )
         return res
@@ -723,20 +733,58 @@ def lookup_dictionary(
 def enrich_word_preview(
     word: str = Query(..., min_length=1),
     sentence: str = "",
+    artist: str = "",
+    title: str = "",
     source_lang: str = "en",
     target_lang: str | None = None,
 ):
     return enrichment_service.enrich_word(
         word,
         sentence=sentence,
+        artist=artist,
+        title=title,
         source_lang=source_lang,
         target_lang=target_lang,
+        generate_ai_image=False,
+        include_images=False,
+        allow_ai=True,
     )
 
 
 @app.get("/api/enrichment/images")
 def search_word_images(q: str = Query(..., min_length=1), limit: int = Query(6, ge=1, le=12)):
     return {"images": enrichment_service.search_images(q, limit=limit)}
+
+
+@app.post("/api/enrichment/images/generate")
+def generate_ai_image_for_word(body: GenerateWordImageBody):
+    cleaned = (body.word or "").strip()
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="Kelime boş olamaz.")
+    ai_cfg = enrichment_service.get_ai_config()
+    if not ai_cfg["is_configured"]:
+        raise HTTPException(
+            status_code=400,
+            detail="AI görsel üretmek için Ayarlar'dan bir AI API anahtarı (Gemini, OpenAI veya xAI) ekleyin.",
+        )
+    if not ai_cfg["supports_image"]:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{ai_cfg['provider_label']} yalnızca metin zenginleştirmeyi destekler. "
+                "AI görsel üretmek için Gemini, OpenAI veya xAI kullanabilir ya da oklarla ücretsiz görselleri seçebilirsiniz."
+            ),
+        )
+    img = enrichment_service.generate_card_image(
+        word=cleaned,
+        meaning=body.meaning or "",
+        sentence=body.sentence or "",
+        visual_prompt=body.prompt or "",
+        variation_seed=body.variation or "",
+    )
+    if not img:
+        raise HTTPException(status_code=502, detail="AI görsel üretilemedi, lütfen tekrar deneyin.")
+    return {"status": "ok", "image": img}
 
 
 # ---------------------------------------------------------------------------
@@ -950,11 +998,12 @@ def add_card(deck_id: int, body: CardCreateBody, background_tasks: BackgroundTas
             examples=body.examples,
             image_url=body.image_url,
         )
-        if body.auto_enrich and (not body.details or not body.image_url):
+        if body.auto_enrich and not body.details:
             background_tasks.add_task(
                 enrichment_service.enrich_card,
                 int(card["id"]),
-                generate_ai_image=None,
+                generate_ai_image=False,
+                include_images=False,
                 is_auto=True,
             )
         return card
@@ -990,11 +1039,11 @@ def update_card(card_id: int, body: CardUpdateBody):
 def enrich_existing_card(card_id: int, body: EnrichCardBody | None = None):
     try:
         overwrite = bool(body.overwrite_meaning) if body is not None else True
-        gen_img = body.generate_ai_image if body is not None else None
         return enrichment_service.enrich_card(
             card_id,
             overwrite_meaning=overwrite,
-            generate_ai_image=gen_img,
+            generate_ai_image=False,
+            include_images=False,
             is_auto=False,
         )
     except KeyError as exc:
@@ -1110,13 +1159,15 @@ def capture_card(body: CaptureBody, background_tasks: BackgroundTasks):
             image_url=body.image_url,
             spotify_track_id=body.spotify_track_id,
             spotify_playlist_id=body.spotify_playlist_id,
+            update_if_exists=body.update_if_exists,
         )
-        if body.auto_enrich and (not body.details or not body.image_url) and res.get("card", {}).get("id"):
+        if body.auto_enrich and not body.details and res.get("card", {}).get("id"):
             background_tasks.add_task(
                 enrichment_service.enrich_card,
                 int(res["card"]["id"]),
                 overwrite_meaning=bool(body.sentence.strip()),
-                generate_ai_image=None,
+                generate_ai_image=False,
+                include_images=False,
                 is_auto=True,
             )
         return res

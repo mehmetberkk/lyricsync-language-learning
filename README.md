@@ -146,11 +146,16 @@ Uygulama hiçbir API anahtarı olmadan ücretsiz sözlük + çeviri + fotoğraf 
 |---------|--------|-------|
 | `Space` | Oyna | Şarkıyı duraklat / devam ettir |
 | `Backspace` | Oyna | Aktif satırı tekrarla |
-| `Tab` veya `→` | Oyna | Aktif kelimeyi atla ve cevabı göster |
+| `←` / `→` | Oyna | Önceki / sonraki satıra geç |
+| `Tab` | Oyna | Aktif kelimeyi atla ve cevabı göster |
 | `1` – `4` | Oyna / Quiz | Seç modunda şık işaretle |
 | `Ctrl + S` | Oyna | Aktif kelimeyi şarkı destesine kart olarak kaydet |
-| `Enter` | Quiz | Cevabı kontrol et / Sonraki soruya geç |
-| `Space` / `1–3` | Kart Tekrarı | Cevabı göster / Tekrar–Zor–İyi puanla |
+| `Enter` / `Space` | Quiz | Cevabı kontrol et / Sonraki soruya geç (`Alt+H` İpucu, `Alt+D` Dinle, `Alt+A` Bilmiyorum, `Esc` Çık) |
+| `R` / `Q` / `↑` `↓` / `←` `→` | Kart Listesi | Tekrara başla (`R`), Quiz (`Q`), kart seç (`↑`/`↓`, `Enter` düzenle, `D` dinle, `N` yeni kart), deste değiştir (`←`/`→`) |
+| `Space` / `Enter` | Kart Tekrarı | Cevabı göster veya ön/arka yüzü çevir |
+| `1–3` veya `←` / `↓` / `→` | Kart Tekrarı | Tekrar (`1`/`←`), Zor (`2`/`↓`), İyi (`3`/`→`) puanla |
+| `D` / `Tab` / `E` / `Esc` | Kart Tekrarı | Telaffuzu dinle (`D`), sonraya bırak (`Tab`), kartı düzenle (`E`), listeye dön (`Esc`) |
+| `Ctrl + S` / `←` `→` / `Esc` | Kart Düzenleyici | Kartı kaydet (`Ctrl+S`), görseller arasında geç (`←`/`→`), kapat (`Esc`) |
 | `Space` | Stüdyo | Oynatma anında aktif satıra zaman damgası bas |
 | `F11` | Masaüstü | Tam ekran aç / kapat |
 

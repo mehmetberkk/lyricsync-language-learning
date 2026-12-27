@@ -219,3 +219,11 @@ def test_compute_score_and_grades():
     assert poor["score"] == 0
     assert poor["accuracy"] == 0.0
     assert poor["grade"] == "D"
+
+    # Zero attempts (e.g. finished immediately) must NOT earn Grade S or 100%
+    empty = de.compute_score(
+        hits=0, mistakes=0, skips=0, max_combo=0, difficulty="advanced"
+    )
+    assert empty["score"] == 0
+    assert empty["accuracy"] == 0.0
+    assert empty["grade"] == "D"

@@ -315,7 +315,7 @@ def compute_score(
     raw = hits * 100 + max_combo * 25 + speed_bonus - mistakes * 20 - skips * 50
     score = max(0, int(round(raw * mult)))
     attempts = hits + mistakes + skips
-    accuracy = round((hits / attempts) * 100.0, 1) if attempts > 0 else 100.0
+    accuracy = round((hits / attempts) * 100.0, 1) if attempts > 0 else 0.0
     grade = compute_grade(accuracy, skips=skips)
     return {
         "score": score,

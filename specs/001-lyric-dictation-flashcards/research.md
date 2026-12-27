@@ -1,16 +1,17 @@
-# Research: Lyric Dictation & Song Flashcards
+# Research: LyricSync Studio
 
-Açık "NEEDS CLARIFICATION" yok; kararlar aşağıda.
+Tüm mimari ve ürün kararları netleştirilmiş ve doğrulanmıştır; açık `NEEDS CLARIFICATION` maddesi yoktur.
 
 | Konu | Karar | Gerekçe | Alternatifler |
 |------|-------|---------|---------------|
-| Süreç modeli | uvicorn daemon thread + pywebview ana thread | pywebview ana thread'i ister; tek süreç test ve paketlemeyi kolaylaştırır | Ayrı süreç (karmaşık), `js_api` köprüsü (HTTP ile test edilemez) |
-| Veritabanı | stdlib `sqlite3`, `check_same_thread=False` + modül kilidi | Bağımlılık yok; FastAPI thread'lerinden güvenli | SQLAlchemy (gereksiz) |
-| Spotify auth | Authorization Code + PKCE (S256), `webbrowser.open`, `/callback` | Secret gerekmez; anayasa istisnası belgelendi | Gömülü webview'de giriş (sosyal giriş çalışmaz) |
-| Spotify endpoint'leri | `GET /v1/me/player`, `PUT /me/player/pause`, `/play`, `/seek?position_ms=` | Resmî API; `/seek` ve `/pause` Premium gerektirir → 403 `control_forbidden` | — |
-| 429 | `Retry-After` sn saklanır; süre dolana kadar istek atılmaz | Anayasa III | Sabit bekleme |
-| Lyrics | LRCLIB `GET https://lrclib.net/api/get?artist_name&track_name&duration` → `syncedLyrics` | Anayasa izinli servisi; API anahtarı yok | Diğer servisler (anayasa dışı) |
-| Zamanlama | İstemci enterpolasyonu (50 ms `setInterval`) | 2 sn polling ile ±0.5 sn hedefi | Daha sık polling (yasak) |
-| Çeldirici | Şarkıdaki diğer benzersiz kelimeler (≠ cevap, normalize edilmiş, 2+ harf) → yetmezse yerleşik ~200 kelimelik havuz | Spec FR-009 | Harici sözlük (yasak) |
-| Maskeleme | `n = max(1, round(oran × uygun kelime))` satır başına; rastgele seçim; 1 harfliler uygun yoksa dahil | FR-007, kenar durum | Küresel şarkı oranı (satır başı ≥1 kuralıyla çelişir) |
-| HTTP testi | `httpx.MockTransport` | `respx` gibi ek bağımlılık gerekmez | respx |
+| Süreç modeli | `main.py` → `src/main.py`: `uvicorn` daemon thread (`127.0.0.1` + `::1`) + `pywebview` ana thread (`http://localhost:8888`, `--web` yedeği) | Tek süreç paketleme/test kolaylığı; `localhost` origin YouTube müzik videosu embed'lerini açar | Ayrı süreç (karmaşık), `127.0.0.1` origin (YouTube 153/embed reddi) |
+| Veritabanı | stdlib `sqlite3`, `check_same_thread=False` + `RLock`, 11 tablo, idempotent şema göçü | ORM bağımlılığı yok; FastAPI thread'lerinde güvenli | SQLAlchemy (Anayasa II dışı) |
+| Spotify auth | OAuth 2.0 Authorization Code + PKCE (S256), `webbrowser.open`, `/callback` | Client secret gerekmez; sistem tarayıcısı sosyal giriş/passkey destekler | Gömülü webview login (güvenilmez) |
+| Spotify polling & kontrol | ≤ 1/2 sn polling, istemci 50 ms RTT/2 telafili enterpolasyon, 429 `Retry-After`, 404 otomatik boşta cihaz seçimi, `Restriction violated` 403 ayrımı | Anayasa III & IV; gereksiz rate-limit ve yanlış Premium uyarılarını önler | Daha sık polling (yasak) |
+| YouTube arama & senkron | Ana `ytInitialData` konteyneri, `videoId` tekilleştirme, kanal-tabanlı ters başlık düzeltme, stüdyo/audio sıralama, `/api/youtube/match` süre eşleştirme, canlı `lyricsOffsetMs` + >8 sn uyuşmazlık uyarısı | Kliplerdeki 15–60 sn intro/kısaltma farklarını ve 11 harfli arama kelime çakışmalarını çözer | Ham YouTube sırası (sık sık senkron kayması yaratır) |
+| YouTube oynatıcı zamanlama | YouTube IFrame API + `ytLoadingVideo` / `ytPendingSeek` koruması + `playbackRate` duyarlı akıcı saat enterpolasyonu | `getCurrentTime()` ~250–500 ms atlamalarını, parça geçişi eski zaman sızıntısını ve `Backspace` erken duraklama yarışını giderir | Ham `getCurrentTime()` |
+| LRC & LRCLIB | `build_lines_from_lrc()` boş zaman damgalarını bitiş işaretçisi sayar; `/api/get` → `/api/search` noktalama/ters-meta toleranslı yedek + 24 sa negatif önbellek | Enstrümantal aralarda satırların 30–45 sn açık kalmasını engeller; çevrimdışı çalışır | Yalnızca `/api/get` (klip süre farklarında sık 404) |
+| Normalizasyon & çoklu dil | Unicode NFKD aksan katlama (`strict_accents` seçeneği), Python/JS ortak `NORMALIZE_VECTORS` Node parite testi, 10 dil kelime havuzu | İspanyolca/Türkçe/Fransızca/Almanca şarkılarda doğru dikte (Anayasa v2.1.0) | ASCII `[a-z0-9]` (aksanlı kelimeleri bozar) |
+| Çoklu AI zenginleştirme | Sağlayıcı önek algılama (`AIza`/`AQ.`, `sk-`, `sk-ant-`, `sk-or-`, `gsk_`, `xai-`) + Custom/Ollama; Gemini `thinkingConfig: {thinkingBudget: 0}` + düşünme-dışı parça seçimi; SQLite + yerel görsel önbelleği | Token tasarrufu, Gemini `MAX_TOKENS` boş yanıt hatasını önler, API anahtarsız ücretsiz sözlük+Openverse/Wikimedia yedeği sunar | Tek sağlayıcı kilidi |
+| SRS & Quiz | 5 kutu `[1, 3, 7, 14, 30]` gün (`Again` +10 dk/kutu 0, `Hard` +1 gün/sabit kutu, `Good` kutu+1/`INTERVALS_DAYS[box]`); bulanık quiz değerlendirmesi | Basit, öngörülebilir aralıklar ve esnek anlam kontrolü | SM-2 karmaşıklığı |
+| Test stratejisi | `pytest` + `httpx.MockTransport` + FastAPI `TestClient` + Node parite/sözdizimi + Chrome CDP görsel denetim | Sıfır canlı ağ bağımlılığıyla hızlı birim/entegrasyon ve gerçek tarayıcı doğrulaması | `respx` veya ağır E2E bağımlılıkları |

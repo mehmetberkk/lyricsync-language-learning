@@ -268,7 +268,7 @@
             <option value="1.25">1.25x</option>
           </select>
           <button class="btn btn-sm" id="btn-repeat-line" type="button" title="Satırı tekrarla (Backspace)">Satırı Tekrarla</button>
-          <button class="btn btn-sm" id="btn-skip-word" type="button" title="Kelimeyi atla (Tab / Sağ Ok)">Kelime Atla</button>
+          <button class="btn btn-sm" id="btn-skip-word" type="button" title="Kelimeyi atla (Tab)">Kelime Atla</button>
           <button class="btn btn-sm" id="btn-open-in-studio" type="button" title="Sözleri Stüdyo'da düzenle">Sözleri Düzenle</button>
           <button class="btn btn-sm" id="btn-restart-song" type="button">Baştan</button>
         </div>
@@ -410,7 +410,8 @@
           <div class="shortcuts-box">
             <span><span class="kbd">Space</span> Duraklat / Devam</span>
             <span><span class="kbd">Backspace</span> Satır tekrarla</span>
-            <span><span class="kbd">Tab</span> / <span class="kbd">→</span> Kelime atla</span>
+            <span><span class="kbd">←</span> / <span class="kbd">→</span> Önceki / sonraki satır</span>
+            <span><span class="kbd">Tab</span> Kelime atla</span>
             <span><span class="kbd">Ctrl+S</span> Kart yakala</span>
             <span><span class="kbd">1–4</span> Şık seç</span>
             <span><span class="kbd">Alt+←/→</span> Senkron ±0.25s</span>
@@ -572,9 +573,9 @@
               <span class="deck-sub" id="active-deck-meta"></span>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;" id="deck-actions-bar">
-              <button class="btn btn-amber btn-sm hidden" id="btn-start-quiz" type="button">Quiz Oyunu</button>
-              <button class="btn btn-primary btn-sm hidden" id="btn-start-review" type="button">Tekrara Başla</button>
-              <button class="btn btn-sm hidden" id="btn-back-to-cards" type="button">Kart Listesine Dön</button>
+              <button class="btn btn-amber btn-sm hidden" id="btn-start-quiz" type="button" title="Quiz Oyunu başlat (Q)">Quiz Oyunu <span class="kbd kbd-inline">Q</span></button>
+              <button class="btn btn-primary btn-sm hidden" id="btn-start-review" type="button" title="Aralıklı tekrara başla (R)">Tekrara Başla <span class="kbd kbd-inline kbd-on-primary">R</span></button>
+              <button class="btn btn-sm hidden" id="btn-back-to-cards" type="button" title="Kart listesine dön (Esc)">Kart Listesine Dön <span class="kbd kbd-inline">Esc</span></button>
               <button class="btn btn-sm hidden" id="btn-rename-deck" type="button">Yeniden Adlandır</button>
               <button class="btn btn-danger btn-sm hidden" id="btn-delete-deck" type="button">Desteyi Sil</button>
             </div>
@@ -603,6 +604,15 @@
               <div class="empty-stage" style="padding:36px 12px;">
                 <p>Soldan bir deste seçin. Şarkı dinlerken herhangi bir kelimeye tıklayarak veya <span class="kbd">Ctrl+S</span> ile otomatik şarkı destesi oluşturabilirsiniz.</p>
               </div>
+            </div>
+            <div class="shortcuts-box study-shortcuts-box hidden" id="cards-shortcuts-bar" aria-label="Kart listesi klavye kısayolları">
+              <span><span class="kbd">R</span> Tekrara başla</span>
+              <span><span class="kbd">Q</span> Quiz oyunu</span>
+              <span><span class="kbd">↑</span> / <span class="kbd">↓</span> Kart seç</span>
+              <span><span class="kbd">Enter</span> Kartı aç</span>
+              <span><span class="kbd">D</span> Telaffuzu dinle</span>
+              <span><span class="kbd">N</span> Yeni kart</span>
+              <span><span class="kbd">←</span> / <span class="kbd">→</span> Deste değiştir</span>
             </div>
           </div>
 
@@ -657,13 +667,43 @@
         <button class="icon-btn" id="pop-close-btn" type="button" aria-label="Kapat">×</button>
       </div>
     </div>
-    <div class="popover-translation hidden" id="pop-translation"></div>
-    <img class="pop-image hidden" id="pop-image" src="" alt="" />
-    <ul class="popover-defs" id="pop-defs"></ul>
-    <div class="field" style="margin-bottom:10px;">
+
+    <div class="popover-scroll">
+      <div class="popover-translation hidden" id="pop-translation"></div>
+
+      <div class="pop-image-stage" id="pop-image-stage">
+        <button class="pop-img-arrow left hidden" id="pop-img-prev" type="button" title="Önceki görsel" aria-label="Önceki görsel">‹</button>
+        <img class="pop-image hidden" id="pop-image" src="" alt="" />
+        <div class="pop-img-empty" id="pop-img-empty">Görsel yükleniyor veya AI ile oluşturabilirsin</div>
+        <button class="pop-img-arrow right hidden" id="pop-img-next" type="button" title="Sonraki görsel" aria-label="Sonraki görsel">›</button>
+        <span class="pop-img-badge hidden" id="pop-img-badge">1 / 1</span>
+      </div>
+
+      <div class="pop-ai-preview hidden" id="pop-ai-preview">
+        <div class="pop-ai-head">
+          <span class="pop-ai-badge" id="pop-ai-badge">AI Bağlam</span>
+        </div>
+        <div class="pop-ai-details" id="pop-ai-details"></div>
+        <div class="pop-ai-examples" id="pop-ai-examples"></div>
+      </div>
+
+      <ul class="popover-defs" id="pop-defs"></ul>
+    </div>
+
+    <div class="field" style="margin-bottom:8px;">
       <label for="pop-meaning-input">Kart anlamı (düzenlenebilir)</label>
       <input type="text" class="input" id="pop-meaning-input" placeholder="Türkçe veya İngilizce anlam yazın..." />
     </div>
+
+    <div class="pop-ai-actions">
+      <button class="btn btn-sm pop-ai-btn" id="pop-ai-enrich-btn" type="button" title="Şarkı bağlamıyla anlam, açıklama ve örnek cümle oluştur">
+        AI ile Detaylandır
+      </button>
+      <button class="btn btn-amber btn-sm pop-ai-btn" id="pop-ai-img-btn" type="button" title="Bu kelime ve şarkı satırı için anında AI görsel üret">
+        AI Görsel Üret
+      </button>
+    </div>
+
     <button class="btn btn-primary" id="pop-save-card-btn" type="button" style="width:100%;" title="Desteye kaydet (Enter veya Ctrl+S)">
       Detaylı + Resimli Kart Kaydet <span class="kbd pop-save-kbd">Enter</span>
     </button>
@@ -725,12 +765,12 @@
 
       <div class="ce-footer">
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-primary btn-sm" id="ce-enrich-btn" type="button" title="Şarkı bağlamıyla anlam, çeviri, örnekler ve görsel üret">Bağlamla Detaylandır</button>
+          <button class="btn btn-primary btn-sm" id="ce-enrich-btn" type="button" title="Şarkı bağlamıyla anlam, çeviri ve örnek cümleler üret (görsel üretmez)">Bağlamla Detaylandır</button>
           <button class="btn btn-danger btn-sm" id="ce-delete-btn" type="button">Sil</button>
         </div>
         <div style="display:flex;gap:8px;">
-          <button class="btn" id="ce-cancel-btn" type="button">Kapat</button>
-          <button class="btn btn-primary" id="ce-save-btn" type="button">Kaydet</button>
+          <button class="btn" id="ce-cancel-btn" type="button" title="Kapat (Esc)">Kapat</button>
+          <button class="btn btn-primary" id="ce-save-btn" type="button" title="Kaydet (Ctrl+S)">Kaydet <span class="kbd kbd-inline kbd-on-primary">Ctrl+S</span></button>
         </div>
       </div>
     </div>
@@ -790,19 +830,13 @@
           <span class="deck-sub" id="set-ai-status">Durum: Ücretsiz sözlük + Openverse görsel modu aktif</span>
         </div>
 
-        <div class="field">
-          <label for="set-ai-auto-image">Otomatik AI Görsel Üretimi</label>
-          <select class="select" id="set-ai-auto-image">
-            <option value="false">Kapalı — Token Tasarrufu (Sadece 'AI Görsel Üret'e basınca)</option>
-            <option value="true">Açık (Gemini / OpenAI / xAI ile otomatik üret)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="set-ai-auto-text">AI Metin Zenginleştirme</label>
+        <div class="field full">
+          <label for="set-ai-auto-text">AI Metin Zenginleştirme (Bağlam)</label>
           <select class="select" id="set-ai-auto-text">
             <option value="auto">Otomatik + Önbellekli (Yeni kartlarda)</option>
             <option value="manual">Sadece Manuel ('Detaylandır'a basınca — 0 otomatik token)</option>
           </select>
+          <span class="deck-sub">Detaylandır butonları yalnızca şarkı bağlamlı metin üretir. AI görselleri hiçbir zaman otomatik üretilmez; yalnızca <strong>AI Görsel Üret</strong> butonuna bastığınızda oluşturulur.</span>
         </div>
 
         <div class="field full settings-section-divider">

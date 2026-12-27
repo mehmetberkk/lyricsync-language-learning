@@ -498,7 +498,7 @@ export class PlaylistsView {
           }
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;">
-          <button type="button" class="btn btn-primary btn-sm" data-pl-enrich-card="${c.id}">Detaylandır</button>
+          <button type="button" class="btn btn-primary btn-sm" data-pl-enrich-card="${c.id}" title="Şarkı bağlamıyla anlam, çeviri ve örnek cümleler üret (görsel üretmez)">Detaylandır</button>
           <button type="button" class="btn btn-sm" data-pl-edit-card="${c.id}">Düzenle / Görsel</button>
           <button type="button" class="btn btn-danger btn-sm" data-pl-del-card="${c.id}">Sil</button>
         </div>
@@ -525,13 +525,13 @@ export class PlaylistsView {
         try {
           const res = await apiFetch(`/api/cards/${id}/enrich`, {
             method: "POST",
-            body: { overwrite_meaning: true },
+            body: { overwrite_meaning: true, generate_ai_image: false },
           });
           const label =
             res.provider && res.provider !== "free" && res.provider !== "cache"
               ? `${res.provider_label || "Yapay Zeka"} (şarkı bağlamı)`
               : "Zengin Sözlük";
-          showToast(`Kart ${label} ile güncellendi!`, "success");
+          showToast(`Kart ${label} bağlamıyla güncellendi!`, "success");
           await this.selectPlaylist(this.selectedPlaylistId);
           if (this.onDecksChanged) this.onDecksChanged();
         } catch (err) {

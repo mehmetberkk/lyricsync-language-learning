@@ -306,12 +306,12 @@ export class LibraryView {
           <div class="song-body">
             <h3 class="song-title" title="${escapeHtml(item.raw_title)}">${escapeHtml(item.title)}</h3>
             <p class="song-artist" title="${escapeHtml(item.artist)}">${escapeHtml(item.artist)}</p>
-            <div class="song-footer">
-              <span class="song-genre">${escapeHtml(item.channel || "YouTube")}</span>
-              <div class="song-card-actions">
+            <div class="song-channel" title="${escapeHtml(item.channel || "YouTube")}">${escapeHtml(item.channel || "YouTube")}</div>
+            <div class="song-footer yt-song-footer">
+              <div class="yt-card-actions">
                 <button type="button" class="btn btn-primary btn-sm" data-yt-spotify="${i}" title="Doğrudan Spotify'da çal">Spotify</button>
-                <button type="button" class="btn btn-sm" data-yt-play="${i}">YouTube</button>
-                <button type="button" class="btn btn-sm" data-yt-studio="${i}">Stüdyo</button>
+                <button type="button" class="btn btn-sm" data-yt-play="${i}" title="YouTube videosuyla dikte oyna">YouTube</button>
+                <button type="button" class="btn btn-sm" data-yt-studio="${i}" title="Stüdyoda sözleri düzenle">Stüdyo</button>
               </div>
             </div>
           </div>

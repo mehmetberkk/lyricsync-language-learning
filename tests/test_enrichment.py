@@ -105,10 +105,16 @@ def test_enrich_word_uses_gemini_when_api_key_configured_and_mirrors_card():
             )
         return httpx.Response(404)
 
-    # Create two copies of "slump" in two decks to verify mirrored enrichment
+    # Create two copies of "slump" in two decks to verify mirrored context-only enrichment
     d1 = flashcard_service.create_deck("Deck A")
     d2 = flashcard_service.create_deck("Deck B")
-    c1 = flashcard_service.add_card(d1["id"], "slump", sentence="get out of this slump", meaning="Çöküş")
+    c1 = flashcard_service.add_card(
+        d1["id"],
+        "slump",
+        sentence="get out of this slump",
+        meaning="Çöküş",
+        image_url="https://img.existing.test/user-picked.jpg",
+    )
     c2 = flashcard_service.add_card(d2["id"], "slump", sentence="get out of this slump", meaning="")
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -117,16 +123,18 @@ def test_enrich_word_uses_gemini_when_api_key_configured_and_mirrors_card():
 
     assert res["status"] == "ok"
     assert res["provider"] == "gemini"
-    assert res["card"]["image_url"] == "https://img.openverse.test/exhausted.jpg"
+    # Context-only enrichment must preserve existing images and not overwrite or inject new ones
+    assert res["card"]["image_url"] == "https://img.existing.test/user-picked.jpg"
+    assert res["images"] == []
     # Song lyric sentence + its translation is always included first in examples
     assert len(res["card"]["examples"]) == 3
     assert res["card"]["examples"][0]["from_song"] is True
     assert res["card"]["examples"][0]["text"] == "get out of this slump"
     assert res["card"]["examples"][0]["translation"] == "bu çöküşten kurtul"
 
-    # Mirrored copy in Deck B also received details, examples, image, and meaning!
+    # Mirrored copy in Deck B also received contextual details, examples, and meaning (without injecting images)
     c2_after = db.get_card(c2["id"])
-    assert c2_after["image_url"] == "https://img.openverse.test/exhausted.jpg"
+    assert c2_after["image_url"] == ""
     assert c2_after["meaning"] == "Çöküş"
     assert len(c2_after["examples"]) == 3
 
@@ -310,11 +318,51 @@ def test_settings_api_updates_ai_token_saving_preferences():
 
 def test_detect_provider_from_key_prefixes():
     assert enrichment_service.detect_provider_from_key("AIzaSyDummyKey123") == "gemini"
+    assert enrichment_service.detect_provider_from_key("AQ.Ab8RN6DummyKey123") == "gemini"
     assert enrichment_service.detect_provider_from_key("sk-proj-abc123") == "openai"
     assert enrichment_service.detect_provider_from_key("sk-ant-api03-xyz") == "anthropic"
     assert enrichment_service.detect_provider_from_key("sk-or-v1-xyz") == "openrouter"
     assert enrichment_service.detect_provider_from_key("gsk_live123") == "groq"
     assert enrichment_service.detect_provider_from_key("xai-secret123") == "xai"
+
+
+def test_gemini_text_skips_thought_parts_and_retries_without_thinking_config():
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        body = json.loads(request.content.decode("utf-8"))
+        if "thinkingConfig" in body.get("generationConfig", {}):
+            return httpx.Response(400, json={"error": {"message": "thinkingConfig unsupported"}})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"thought": True, "text": "internal reasoning..."},
+                                {"text": '{"ok": true}'},
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    text, used_model, status = enrichment_service._call_gemini_text(
+        "test",
+        api_key="AIzaDummy",
+        models=["gemini-flash-latest"],
+        http=client,
+    )
+    client.close()
+    assert status == 200
+    assert used_model == "gemini-flash-latest"
+    assert text == '{"ok": true}'
+    assert calls == 2
 
 
 def test_enrich_word_with_openai_auto_detected_and_image_generation(tmp_path, monkeypatch):
@@ -512,3 +560,207 @@ def test_settings_api_multi_provider_and_test_ai_endpoint(monkeypatch):
         s2 = client.put("/api/settings", json={"clear_ai_key": True}).json()
         assert s2["has_ai_key"] is False
         assert s2["has_gemini_key"] is False
+
+
+def test_popover_inline_ai_image_endpoint_and_capture_update_if_exists(monkeypatch):
+    with TestClient(app) as client:
+        # Without AI key -> returns helpful 400
+        r_nokey = client.post("/api/enrichment/images/generate", json={"word": "horizon"})
+        assert r_nokey.status_code == 400
+
+        # With Gemini key + mocked generator -> returns generated image immediately
+        db.set_setting("ai_provider", "gemini")
+        db.set_setting("ai_api_key", "AIzaSyFakePopoverKey123")
+        monkeypatch.setattr(
+            enrichment_service,
+            "generate_card_image",
+            lambda **kwargs: {
+                "url": "/api/card-images/horizon-abc.jpg",
+                "title": f"AI: {kwargs['word']}",
+                "source": "ai",
+            },
+        )
+        r_gen = client.post(
+            "/api/enrichment/images/generate",
+            json={"word": "horizon", "meaning": "ufuk", "sentence": "beyond the horizon"},
+        )
+        assert r_gen.status_code == 200
+        assert r_gen.json()["image"]["url"] == "/api/card-images/horizon-abc.jpg"
+
+        # Capture first time -> creates card
+        r_cap1 = client.post(
+            "/api/cards/capture",
+            json={
+                "artist": "Coldplay",
+                "title": "Viva La Vida",
+                "word": "horizon",
+                "sentence": "beyond the horizon",
+                "meaning": "ufuk",
+                "auto_enrich": False,
+            },
+        )
+        assert r_cap1.status_code == 201
+        assert r_cap1.json()["updated_existing"] is False
+
+        # Default duplicate capture -> still 409
+        r_dup = client.post(
+            "/api/cards/capture",
+            json={
+                "artist": "Coldplay",
+                "title": "Viva La Vida",
+                "word": "horizon",
+                "meaning": "ufuk çizgisi",
+                "auto_enrich": False,
+            },
+        )
+        assert r_dup.status_code == 409
+
+        # Popover capture with update_if_exists=True -> updates existing card with AI details & image!
+        r_upd = client.post(
+            "/api/cards/capture",
+            json={
+                "artist": "Coldplay",
+                "title": "Viva La Vida",
+                "word": "horizon",
+                "sentence": "beyond the horizon",
+                "meaning": "ufuk çizgisi",
+                "details": "Gökyüzü ile yeryüzünün birleştiği çizgi.",
+                "examples": [{"text": "Beyond the horizon.", "translation": "Ufuk çizgisinin ötesinde.", "from_song": True}],
+                "image_url": "/api/card-images/horizon-abc.jpg",
+                "auto_enrich": False,
+                "update_if_exists": True,
+            },
+        )
+        assert r_upd.status_code == 201
+        data = r_upd.json()
+        assert data["updated_existing"] is True
+        assert data["card"]["meaning"] == "ufuk çizgisi"
+        assert data["card"]["details"] == "Gökyüzü ile yeryüzünün birleştiği çizgi."
+        assert data["card"]["image_url"] == "/api/card-images/horizon-abc.jpg"
+
+
+def test_detaylandir_endpoints_are_strictly_context_only_and_never_generate_ai_images(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(enrichment_service, "CARD_IMAGES_DIR", tmp_path)
+    (tmp_path / "horizon-old123.jpg").write_bytes(b"\xff\xd8\xff\xe0" + (b"0" * 600))
+
+    db.set_setting("ai_provider", "gemini")
+    db.set_setting("ai_api_key", "AIzaSyFakeStrictContextKey")
+    # Even if legacy ai_auto_image setting is enabled in DB, Detaylandır & auto-enrich must NEVER generate AI images
+    db.set_setting("ai_auto_image", "true")
+
+    ai_image_calls: list[dict] = []
+    web_image_calls: list[str] = []
+
+    def fake_generate_image(**kwargs):
+        ai_image_calls.append(kwargs)
+        return {"url": "/api/card-images/horizon-new.jpg", "title": f"AI: {kwargs['word']}", "source": "ai"}
+
+    def fake_search_images(q, extra_queries=None, limit=8, client=None):
+        web_image_calls.append(q)
+        return [{"url": "https://img.web.test/horizon.jpg", "title": "Horizon", "source": "wikimedia"}]
+
+    def fake_enrich_with_ai(word, **kwargs):
+        assert kwargs.get("include_image_prompt") is False
+        return {
+            "provider": "gemini",
+            "provider_label": "Google Gemini",
+            "model": "gemini-flash-latest",
+            "meaning": "ufuk çizgisi (şarkı bağlamı)",
+            "sentence_translation": "ufkun ötesinde",
+            "details": "Şarkıda yeni bir başlangıcı simgeler.",
+            "examples": [
+                {"text": kwargs.get("sentence") or "beyond the horizon", "translation": "ufkun ötesinde", "from_song": True},
+                {"text": "The sun rose above the horizon.", "translation": "Güneş ufkun üzerinden doğdu."},
+            ],
+            "image_query": "sunrise horizon",
+            "image_queries": ["sunrise horizon"],
+            "image_prompt": "",
+            "cached": False,
+        }
+
+    monkeypatch.setattr(enrichment_service, "generate_card_image", fake_generate_image)
+    monkeypatch.setattr(enrichment_service, "search_images", fake_search_images)
+    monkeypatch.setattr(enrichment_service, "enrich_with_ai", fake_enrich_with_ai)
+
+    deck = flashcard_service.create_deck("Context Only Deck")
+    card_with_img = flashcard_service.add_card(
+        deck["id"],
+        "horizon",
+        sentence="beyond the horizon",
+        meaning="ufuk",
+        image_url="https://img.user.test/kept.jpg",
+    )
+    card_empty_img = flashcard_service.add_card(
+        deck["id"],
+        "beacon",
+        sentence="be a beacon in the night",
+        meaning="fener",
+        image_url="",
+    )
+
+    with TestClient(app) as client:
+        # 1) POST /api/cards/{id}/enrich even with generate_ai_image=True is strictly context-only
+        r1 = client.post(
+            f"/api/cards/{card_with_img['id']}/enrich",
+            json={"overwrite_meaning": True, "generate_ai_image": True},
+        )
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert b1["card"]["meaning"] == "ufuk çizgisi (şarkı bağlamı)"
+        assert b1["card"]["details"] == "Şarkıda yeni bir başlangıcı simgeler."
+        assert b1["card"]["image_url"] == "https://img.user.test/kept.jpg"
+        assert b1["images"] == []
+
+        r2 = client.post(f"/api/cards/{card_empty_img['id']}/enrich", json={"overwrite_meaning": True})
+        assert r2.status_code == 200
+        assert r2.json()["card"]["image_url"] == ""
+        assert r2.json()["images"] == []
+
+        # 2) GET /api/enrichment/word (popover 'AI ile Detaylandır') is strictly context-only
+        r_word = client.get(
+            "/api/enrichment/word",
+            params={"word": "horizon", "sentence": "beyond the horizon", "artist": "Coldplay", "title": "Song"},
+        )
+        assert r_word.status_code == 200
+        bw = r_word.json()
+        assert bw["meaning"] == "ufuk çizgisi (şarkı bağlamı)"
+        assert bw["details"] == "Şarkıda yeni bir başlangıcı simgeler."
+        assert bw["images"] == []
+        assert bw["image_url"] == ""
+
+        # 3) Background auto_enrich on capture never generates AI images or overwrites image_url
+        r_cap = client.post(
+            "/api/cards/capture",
+            json={
+                "artist": "Muse",
+                "title": "Starlight",
+                "word": "starlight",
+                "sentence": "chasing starlight",
+                "meaning": "yıldız ışığı",
+                "auto_enrich": True,
+            },
+        )
+        assert r_cap.status_code == 201
+        cap_card = db.get_card(r_cap.json()["card"]["id"])
+        assert cap_card["image_url"] == ""
+        assert cap_card["details"] == "Şarkıda yeni bir başlangıcı simgeler."
+
+        # Zero AI image generations and zero web image searches across all Detaylandır / auto-enrich paths!
+        assert len(ai_image_calls) == 0
+        assert len(web_image_calls) == 0
+
+        # 4) GET /api/enrichment/images returns web images only (does not auto-inject local AI images)
+        r_imgs = client.get("/api/enrichment/images", params={"q": "horizon"})
+        assert r_imgs.status_code == 200
+        urls = [img["url"] for img in r_imgs.json()["images"]]
+        assert urls == ["https://img.web.test/horizon.jpg"]
+        assert len(ai_image_calls) == 0
+
+        # 5) ONLY explicit 'AI Görsel Üret' endpoints invoke generate_card_image
+        r_gen_word = client.post("/api/enrichment/images/generate", json={"word": "horizon"})
+        assert r_gen_word.status_code == 200
+        r_gen_card = client.post(f"/api/cards/{card_with_img['id']}/images/generate")
+        assert r_gen_card.status_code == 200
+        assert len(ai_image_calls) == 2
