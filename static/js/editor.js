@@ -175,10 +175,14 @@ export class StudioEditor {
         width: "100%",
         height: "100%",
         videoId: initialId,
-        playerVars: { rel: 0, modestbranding: 1, origin: window.location.origin },
+        playerVars: { enablejsapi: 1, rel: 0, modestbranding: 1, origin: window.location.origin },
         events: {
           onReady: (ev) => {
             this.ytReady = true;
+            try {
+              const iframe = ev.target.getIframe?.();
+              if (iframe) iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+            } catch (_e) {}
             const d = Math.round((ev.target.getDuration?.() || 0) * 1000);
             if (d > 0) this.durationMs = d;
             if (this.videoId && this.videoId !== initialId) {

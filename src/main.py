@@ -1,8 +1,9 @@
-"""Native Windows Desktop App launcher for LyricSync Studio (pywebview default, --web fallback)."""
+"""Cross-platform Desktop App launcher for LyricSync Studio (Windows frameless & macOS/Linux native pywebview, --web fallback)."""
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import io
 import socket
 import sys
@@ -16,9 +17,23 @@ import uvicorn
 
 from src.api import app
 
+BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8888
-LOG_FILE = Path("data/app.log")
+LOG_FILE = BASE_DIR / "data" / "app.log"
+ICON_ICO = BASE_DIR / "static" / "icon.ico"
+ICON_PNG = BASE_DIR / "static" / "icon.png"
+APP_USER_MODEL_ID = "LyricSyncStudio.Desktop.App"
+
+
+def _set_windows_app_id() -> None:
+    """Ensure Windows Taskbar displays our custom LyricSync Studio icon instead of generic Python."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        pass
 
 
 def _ensure_stdio() -> None:
@@ -40,6 +55,37 @@ def _is_port_in_use(host: str, port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.5)
         return sock.connect_ex((host, port)) == 0
+
+
+def _create_loopback_sockets(host: str, port: int) -> list[socket.socket] | None:
+    """Bind IPv4 127.0.0.1 and (best-effort) IPv6 ::1 so both `localhost` and `127.0.0.1` connect instantly."""
+    if host not in ("127.0.0.1", "localhost"):
+        return None
+    sockets: list[socket.socket] = []
+
+    sock_v4 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock_v4.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock_v4.bind(("127.0.0.1", port))
+        sock_v4.listen(128)
+        sockets.append(sock_v4)
+    except OSError:
+        sock_v4.close()
+        return None
+
+    if socket.has_ipv6:
+        sock_v6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        try:
+            sock_v6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "IPV6_V6ONLY"):
+                sock_v6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock_v6.bind(("::1", port))
+            sock_v6.listen(128)
+            sockets.append(sock_v6)
+        except OSError:
+            sock_v6.close()
+
+    return sockets
 
 
 def start_server(
@@ -66,7 +112,19 @@ def start_server(
         use_colors=has_tty,
     )
     server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True, name="uvicorn-server")
+    sockets = _create_loopback_sockets(host, port)
+
+    def _run_server() -> None:
+        try:
+            server.run(sockets=sockets)
+        finally:
+            for s in sockets or []:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+    thread = threading.Thread(target=_run_server, daemon=True, name="uvicorn-server")
     thread.start()
     return server, thread
 
@@ -95,8 +153,112 @@ def stop_server(server: uvicorn.Server, thread: threading.Thread | None = None, 
         thread.join(timeout=timeout)
 
 
+class DesktopWindowApi:
+    """JS-to-Python bridge for custom frameless window controls (minimize, maximize, fullscreen, close)."""
+
+    def __init__(self) -> None:
+        self._window = None
+        self._maximized = True
+
+    def attach(self, window) -> None:
+        self._window = window
+
+    def _run_on_ui(self, fn) -> None:
+        win = self._window
+        if not win or not getattr(win, "native", None):
+            return
+        native = win.native
+        try:
+            from System import Func, Type  # type: ignore[import-not-found]
+
+            if getattr(native, "InvokeRequired", False):
+                native.Invoke(Func[Type](fn))
+            else:
+                fn()
+        except Exception:
+            fn()
+
+    def apply_working_area_maximize(self) -> None:
+        """Keep frameless maximized window cleanly aligned to the screen WorkingArea (above Windows taskbar)."""
+        win = self._window
+        if not win or not getattr(win, "native", None):
+            return
+
+        def _apply():
+            try:
+                import System.Windows.Forms as WinForms  # type: ignore[import-not-found]
+
+                form = win.native
+                area = WinForms.Screen.FromControl(form).WorkingArea
+                form.MaximizedBounds = area
+                form.Bounds = area
+                form.WindowState = WinForms.FormWindowState.Maximized
+                self._maximized = True
+            except Exception:
+                pass
+
+        self._run_on_ui(_apply)
+
+    def minimize(self) -> dict[str, bool]:
+        if self._window:
+            self._window.minimize()
+        return {"ok": True}
+
+    def toggle_maximize(self) -> dict[str, bool]:
+        win = self._window
+        if not win:
+            return {"maximized": self._maximized}
+
+        def _toggle():
+            try:
+                import System.Windows.Forms as WinForms  # type: ignore[import-not-found]
+
+                form = win.native
+                if getattr(form, "is_fullscreen", False):
+                    form.toggle_fullscreen()
+                    self._maximized = False
+                    return
+                if form.WindowState == WinForms.FormWindowState.Maximized:
+                    form.WindowState = WinForms.FormWindowState.Normal
+                    self._maximized = False
+                else:
+                    area = WinForms.Screen.FromControl(form).WorkingArea
+                    form.MaximizedBounds = area
+                    form.WindowState = WinForms.FormWindowState.Maximized
+                    self._maximized = True
+            except Exception:
+                if self._maximized:
+                    win.restore()
+                    self._maximized = False
+                else:
+                    win.maximize()
+                    self._maximized = True
+
+        self._run_on_ui(_toggle)
+        return {"maximized": self._maximized}
+
+    def toggle_fullscreen(self) -> dict[str, bool]:
+        if self._window:
+            self._window.toggle_fullscreen()
+        return {"ok": True}
+
+    def is_maximized(self) -> dict[str, bool]:
+        return {"maximized": self._maximized}
+
+    def uses_custom_chrome(self) -> dict[str, bool]:
+        """Windows uses frameless custom titlebar buttons; macOS/Linux use native window controls."""
+        return {"custom": sys.platform == "win32"}
+
+    def close(self) -> dict[str, bool]:
+        if self._window:
+            self._window.destroy()
+        return {"ok": True}
+
+
 def main(argv: list[str] | None = None) -> None:
     _ensure_stdio()
+    _set_windows_app_id()
+
     parser = argparse.ArgumentParser(description="LyricSync Studio Desktop App")
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -111,7 +273,11 @@ def main(argv: list[str] | None = None) -> None:
         print("Hata: Sunucu zamanında başlatılamadı.", file=sys.stderr)
         raise SystemExit(1)
 
-    url = f"http://{args.host}:{args.port}"
+    # Use `localhost` for UI origin so YouTube IFrame embeds allow music videos
+    # (YouTube rejects copyrighted music embeds when Referer is raw IP `127.0.0.1`),
+    # while Spotify OAuth callback stays on `http://127.0.0.1:8888/callback`.
+    ui_host = "localhost" if args.host == "127.0.0.1" else args.host
+    url = f"http://{ui_host}:{args.port}"
     print(f"LyricSync Studio çalışıyor -> {url}")
 
     use_desktop = not args.web and not args.no_browser
@@ -119,15 +285,35 @@ def main(argv: list[str] | None = None) -> None:
         try:
             import webview  # type: ignore[import-not-found]
 
-            webview.create_window(
-                "LyricSync Studio",
-                url,
-                width=1380,
-                height=880,
-                min_size=(980, 640),
-                background_color="#0b0d11",
-            )
-            webview.start()
+            is_windows = sys.platform == "win32"
+            win_api = DesktopWindowApi()
+            window_kwargs: dict[str, object] = {
+                "js_api": win_api,
+                "width": 1380,
+                "height": 880,
+                "min_size": (980, 640),
+                "frameless": is_windows,
+                "easy_drag": False,
+                "maximized": is_windows,
+                "shadow": True,
+                "text_select": True,
+                "background_color": "#0b0d11",
+            }
+            window = webview.create_window("LyricSync Studio", url, **window_kwargs)
+            win_api.attach(window)
+
+            start_kwargs: dict[str, object] = {}
+            if is_windows:
+                def _on_start():
+                    win_api.apply_working_area_maximize()
+
+                start_kwargs["func"] = _on_start
+                if ICON_ICO.is_file():
+                    start_kwargs["icon"] = str(ICON_ICO)
+            elif sys.platform.startswith("linux") and ICON_PNG.is_file():
+                start_kwargs["icon"] = str(ICON_PNG)
+
+            webview.start(**start_kwargs)
             stop_server(server, thread)
             return
         except Exception as exc:

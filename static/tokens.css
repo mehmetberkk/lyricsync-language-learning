@@ -1,42 +1,46 @@
-/* hallmark: custom studio | obsidian-soundstage | app-screen */
-/* critique: high-contrast obsidian workspace with crisp emerald musical signal and amber focus */
+/* hallmark: custom studio | spotify-obsidian-glass | app-screen */
+/* critique: deep Spotify charcoal surfaces, silky smooth custom scrollbars, emerald energy, layered elevation */
 
 :root {
+  color-scheme: dark;
+
   /* Surfaces */
-  --bg-canvas: #0b0d11;
-  --bg-surface: #12161f;
-  --bg-elevated: #181e2a;
-  --bg-hover: #21293a;
-  --bg-input: #0e1219;
-  --bg-overlay: rgba(7, 9, 13, 0.78);
+  --bg-canvas: #09090b;
+  --bg-surface: #121216;
+  --bg-card: #16161b;
+  --bg-elevated: #1c1c22;
+  --bg-hover: #24242d;
+  --bg-input: #0e0e12;
+  --bg-overlay: rgba(5, 6, 9, 0.78);
 
   /* Borders */
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-default: rgba(255, 255, 255, 0.14);
-  --border-strong: rgba(255, 255, 255, 0.24);
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-default: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.2);
 
   /* Ink */
-  --ink-primary: #f3f5f8;
-  --ink-secondary: #a4b0c2;
-  --ink-muted: #6c778a;
-  --ink-inverse: #09100c;
+  --ink-primary: #f5f7fa;
+  --ink-secondary: #a7b0be;
+  --ink-muted: #6f7785;
+  --ink-inverse: #07110b;
 
   /* Signals */
   --accent-emerald: #1ed760;
-  --accent-emerald-dim: rgba(30, 215, 96, 0.14);
-  --accent-emerald-border: rgba(30, 215, 96, 0.38);
+  --accent-emerald-bright: #2de670;
+  --accent-emerald-dim: rgba(30, 215, 96, 0.13);
+  --accent-emerald-border: rgba(30, 215, 96, 0.36);
 
   --accent-amber: #f59e0b;
-  --accent-amber-dim: rgba(245, 158, 11, 0.15);
-  --accent-amber-border: rgba(245, 158, 11, 0.42);
+  --accent-amber-dim: rgba(245, 158, 11, 0.14);
+  --accent-amber-border: rgba(245, 158, 11, 0.4);
 
   --accent-crimson: #f43f5e;
-  --accent-crimson-dim: rgba(244, 63, 94, 0.15);
-  --accent-crimson-border: rgba(244, 63, 94, 0.44);
+  --accent-crimson-dim: rgba(244, 63, 94, 0.14);
+  --accent-crimson-border: rgba(244, 63, 94, 0.42);
 
   --accent-sky: #38bdf8;
-  --accent-sky-dim: rgba(56, 189, 248, 0.14);
-  --accent-sky-border: rgba(56, 189, 248, 0.36);
+  --accent-sky-dim: rgba(56, 189, 248, 0.13);
+  --accent-sky-border: rgba(56, 189, 248, 0.34);
 
   /* Typography */
   --font-sans: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -44,22 +48,24 @@
   --font-saved: "Playfair Display", Georgia, Cambria, "Times New Roman", serif;
 
   /* Radii */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
   --radius-pill: 999px;
 
   /* Shadows */
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
-  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.64);
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.48);
+  --shadow-lg: 0 26px 68px rgba(0, 0, 0, 0.66);
+  --shadow-emerald: 0 8px 24px rgba(30, 215, 96, 0.24);
+  --sheen-top: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 
   /* Layout */
-  --container-max: 1400px;
-  --topbar-height: 60px;
+  --container-max: 1420px;
+  --topbar-height: 62px;
 
   /* Motion */
-  --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --dur-fast: 140ms;
-  --dur-base: 220ms;
+  --ease-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 160ms;
+  --dur-base: 260ms;
 }

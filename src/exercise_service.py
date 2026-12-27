@@ -11,6 +11,22 @@ from src import db, dictation_engine, lrc_service, youtube_service
 def seed_curated_exercises() -> int:
     """Idempotently populate curated multi-language YouTube exercises into SQLite."""
     added = 0
+    songs_by_id = {song["youtube_id"]: song for song in youtube_service.CURATED_SONGS}
+    all_existing = db.list_exercises()
+
+    # Auto-repair any previously seeded curated rows whose YouTube video became unavailable
+    for ex in all_existing:
+        old_vid = ex.get("youtube_id")
+        if ex.get("is_curated") and old_vid in youtube_service.BROKEN_CURATED_ID_MAP:
+            new_vid = youtube_service.BROKEN_CURATED_ID_MAP[old_vid]
+            song = songs_by_id.get(new_vid)
+            db.update_exercise(
+                int(ex["id"]),
+                youtube_id=new_vid,
+                thumbnail_url=youtube_service.thumbnail_for(new_vid),
+                duration_ms=song.get("duration_ms", ex.get("duration_ms", 0)) if song else None,
+            )
+
     existing = {
         ex.get("youtube_id")
         for ex in db.list_exercises()

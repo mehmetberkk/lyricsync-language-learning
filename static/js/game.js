@@ -51,6 +51,7 @@ export class GameEngine {
     this.pausedByApp = false;
     this.waitingLineIdx = -1;
     this.bypassAutoPauseLineIdx = -1;
+    this.repeatLeadIn = null; // { targetLineIdx, targetStartMs, expiresAt }
     this.togglingPlayback = false;
     this.finishingSession = false;
     this.capturingWord = false;
@@ -101,6 +102,18 @@ export class GameEngine {
           this._highlightActiveLine(this.activeLineIdx, false);
         }
         res = await this.player.play();
+        if (
+          res &&
+          res.status !== "ok" &&
+          res.status !== "control_forbidden" &&
+          this.player.source === "spotify" &&
+          this.track?.spotifyTrackId
+        ) {
+          res = await this.player.play({
+            trackUri: `spotify:track:${this.track.spotifyTrackId}`,
+            positionMs: this.player.getPositionMs(),
+          });
+        }
       }
       if (res && res.status !== "ok" && res.message) {
         showToast(res.message, "warning", 4000);
@@ -116,6 +129,7 @@ export class GameEngine {
     this.pausedByApp = false;
     this.waitingLineIdx = -1;
     this.bypassAutoPauseLineIdx = -1;
+    this.repeatLeadIn = null;
     this._hideWaitingPill();
     this.popover?.hide();
 
@@ -148,6 +162,7 @@ export class GameEngine {
     this.pausedByApp = false;
     this.waitingLineIdx = -1;
     this.bypassAutoPauseLineIdx = -1;
+    this.repeatLeadIn = null;
     this._hideWaitingPill();
     this.popover?.hide();
 
@@ -168,7 +183,19 @@ export class GameEngine {
       this._renderChoicePanel();
     }
 
-    const res = await this.player.seek(targetLine.start_ms, { ensurePlaying });
+    let res = await this.player.seek(targetLine.start_ms, { ensurePlaying });
+    if (
+      res &&
+      res.status !== "ok" &&
+      res.status !== "control_forbidden" &&
+      this.player.source === "spotify" &&
+      this.track?.spotifyTrackId
+    ) {
+      res = await this.player.play({
+        trackUri: `spotify:track:${this.track.spotifyTrackId}`,
+        positionMs: targetLine.start_ms,
+      });
+    }
     if (res && res.status !== "ok" && res.message) {
       showToast(res.message, "warning", 4000);
     }
@@ -198,6 +225,7 @@ export class GameEngine {
       this.pausedByApp = false;
       this.waitingLineIdx = -1;
       this.bypassAutoPauseLineIdx = -1;
+      this.repeatLeadIn = null;
       this._hideWaitingPill();
       const idx = findLineIndex(this.lines, pos);
       if (idx >= 0) {
@@ -229,6 +257,7 @@ export class GameEngine {
         this.pausedByApp = false;
         this.waitingLineIdx = -1;
         this.bypassAutoPauseLineIdx = -1;
+        this.repeatLeadIn = null;
         this._hideWaitingPill();
         const idx = findLineIndex(this.lines, target);
         if (idx >= 0) {
@@ -271,6 +300,7 @@ export class GameEngine {
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (!document.getElementById("settings-modal")?.classList.contains("hidden")) return;
       if (!document.getElementById("summary-modal")?.classList.contains("hidden")) return;
+      if (!document.getElementById("card-editor-modal")?.classList.contains("hidden")) return;
 
       const popoverOpen = Boolean(this.popover?.isOpen?.());
 
@@ -413,6 +443,7 @@ export class GameEngine {
     this.pausedByApp = false;
     this.waitingLineIdx = -1;
     this.bypassAutoPauseLineIdx = -1;
+    this.repeatLeadIn = null;
     this.arcadeLife = 100;
     this.arcadeGameOver = false;
     this.blankShownAt = performance.now();
@@ -473,6 +504,19 @@ export class GameEngine {
       // If currently paused by app waiting for blanks on waitingLineIdx, stay locked on that line
       if (this.pausedByApp && this.waitingLineIdx >= 0) {
         return;
+      }
+
+      // While playing the lead-in from the tail of the previous line (Backspace repeat),
+      // keep the target line highlighted & active and prevent auto-pausing on the previous line
+      if (this.repeatLeadIn) {
+        if (
+          posMs >= this.repeatLeadIn.targetStartMs - 150 ||
+          performance.now() > this.repeatLeadIn.expiresAt
+        ) {
+          this.repeatLeadIn = null;
+        } else {
+          return;
+        }
       }
 
       // Check if active line has reached end_ms while blanks remain incomplete
@@ -680,12 +724,36 @@ export class GameEngine {
     const idx = this.waitingLineIdx >= 0 ? this.waitingLineIdx : Math.max(0, this.activeLineIdx);
     const line = this.lines[idx];
     if (!line) return;
-    const targetMs = Math.max(0, line.start_ms - 400);
+
+    // Start near the tail of the previous line (~1.1s–1.8s lead-in) so the target line enters naturally
+    let targetMs;
+    if (idx > 0) {
+      const prevLine = this.lines[idx - 1];
+      const prevDur = Math.max(0, line.start_ms - prevLine.start_ms);
+      const leadInMs = Math.min(1800, Math.max(1100, Math.round(prevDur * 0.32)));
+      targetMs = Math.max(prevLine.start_ms, line.start_ms - leadInMs);
+    } else {
+      targetMs = Math.max(0, line.start_ms - 1200);
+    }
+
     this.pausedByApp = false;
     this.waitingLineIdx = -1;
     this.bypassAutoPauseLineIdx = -1;
+    this.activeLineIdx = idx;
+    this.repeatLeadIn =
+      targetMs < line.start_ms
+        ? {
+            targetLineIdx: idx,
+            targetStartMs: line.start_ms,
+            expiresAt: performance.now() + Math.max(3500, line.start_ms - targetMs + 2200),
+          }
+        : null;
     this._hideWaitingPill();
     this._highlightActiveLine(idx, false);
+    if (this.getSettings().mode !== "karaoke") {
+      this._selectFirstUnfinishedBlank(idx);
+      this._renderChoicePanel();
+    }
     this.player.seek(targetMs, { ensurePlaying: true });
   }
 

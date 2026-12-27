@@ -212,6 +212,84 @@ def test_resolve_youtube_video_local_exercise_and_lrclib_fallback():
     client.close()
 
 
+def test_check_embeddable_and_find_embeddable_alternative():
+    def _embed_html(status: str, playable: bool | None) -> str:
+        inner = json.dumps({"previewPlayabilityStatus": {"status": status, "playableInEmbed": playable}})
+        escaped = json.dumps(inner)  # JSON-encoded string literal
+        return f'<html><script>{{"embedded_player_response":{escaped}}}</script></html>'
+
+    search_data = {
+        "contents": {
+            "items": [
+                {
+                    "videoRenderer": {
+                        "videoId": "EXCLUDED123",
+                        "title": {"runs": [{"text": "Artist - Song (Blocked Original)"}]},
+                        "ownerText": {"runs": [{"text": "Channel"}]},
+                        "lengthText": {"simpleText": "3:30"},
+                    }
+                },
+                {
+                    "videoRenderer": {
+                        "videoId": "BLOCKED1234",
+                        "title": {"runs": [{"text": "Artist - Song (Also Blocked)"}]},
+                        "ownerText": {"runs": [{"text": "Channel"}]},
+                        "lengthText": {"simpleText": "3:30"},
+                    }
+                },
+                {
+                    "videoRenderer": {
+                        "videoId": "PLAYABLE123",
+                        "title": {"runs": [{"text": "Artist - Song (Lyrics)"}]},
+                        "ownerText": {"runs": [{"text": "Lyrics Channel"}]},
+                        "lengthText": {"simpleText": "3:31"},
+                    }
+                },
+            ]
+        }
+    }
+    search_html = f"<html><script>var ytInitialData = {json.dumps(search_data)};</script></html>"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "/results" in url:
+            return httpx.Response(200, text=search_html)
+        if "/embed/BLOCKED1234" in url:
+            return httpx.Response(200, text=_embed_html("UNPLAYABLE", False))
+        if "/embed/PLAYABLE123" in url:
+            return httpx.Response(200, text=_embed_html("OK", True))
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert youtube_service.check_embeddable("BLOCKED1234", client=client) is False
+    assert youtube_service.check_embeddable("PLAYABLE123", client=client) is True
+
+    alt = youtube_service.find_embeddable_alternative(
+        "Artist", "Song", exclude_ids=["EXCLUDED123"], client=client
+    )
+    assert alt["status"] == "ok"
+    assert alt["video"]["youtube_id"] == "PLAYABLE123"
+    assert alt["verified_embeddable"] is True
+    client.close()
+
+
+def test_seed_curated_exercises_repairs_broken_youtube_ids():
+    broken_row = db.create_exercise(
+        source="curated",
+        youtube_id="Lur-SGl3uw8",
+        title="99 Luftballons",
+        artist="Nena",
+        language="de",
+        genre="Pop",
+        duration_ms=233000,
+        is_curated=True,
+    )
+    exercise_service.seed_curated_exercises()
+    repaired = db.get_exercise(broken_row["id"])
+    assert repaired is not None
+    assert repaired["youtube_id"] == "Fpu5a0Bl8eY"
+
+
 # ---------------------------------------------------------------------------
 # Dictionary Service
 # ---------------------------------------------------------------------------

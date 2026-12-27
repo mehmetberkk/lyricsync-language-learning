@@ -21,6 +21,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "playback_speed": "1",
     "spotify_client_id": "",
     "gemini_api_key": "",
+    "ai_auto_image": "false",
+    "ai_auto_text": "auto",
 }
 
 _lock = threading.RLock()
@@ -218,6 +220,13 @@ def init(path: Path | str | None = None) -> None:
                 payload_json TEXT NOT NULL,
                 fetched_at TEXT NOT NULL,
                 PRIMARY KEY (word_norm, source_lang, target_lang)
+            );
+
+            CREATE TABLE IF NOT EXISTS enrichment_cache (
+                cache_key TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                fetched_at TEXT NOT NULL
             );
             """
         )
@@ -676,6 +685,7 @@ def update_cards_by_word_norm(
     word_norm: str,
     *,
     meaning: str | None = None,
+    overwrite_meaning: bool = False,
     details: str | None = None,
     examples: list[dict[str, str]] | None = None,
     image_url: str | None = None,
@@ -683,8 +693,11 @@ def update_cards_by_word_norm(
     """Propagate enrichment data across mirrored copies of the same word (e.g. synced Spotify playlists)."""
     updates: list[str] = []
     params: list[Any] = []
-    if meaning is not None:
-        updates.append("meaning = CASE WHEN meaning = '' THEN ? ELSE meaning END")
+    if meaning is not None and meaning.strip():
+        if overwrite_meaning:
+            updates.append("meaning = ?")
+        else:
+            updates.append("meaning = CASE WHEN meaning = '' THEN ? ELSE meaning END")
         params.append(meaning.strip())
     if details is not None and details.strip():
         updates.append("details = ?")
@@ -1189,3 +1202,78 @@ def find_playlists_containing_track(spotify_track_id: str, track_norm_key: str) 
             params,
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Enrichment Cache & Local Card Reuse
+# ---------------------------------------------------------------------------
+
+def get_enrichment_cache(cache_key: str) -> dict[str, Any] | None:
+    with _lock:
+        row = connect().execute(
+            "SELECT cache_key, provider, payload_json, fetched_at FROM enrichment_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            payload = json.loads(str(row["payload_json"]))
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        return {"provider": str(row["provider"]), "payload": payload, "fetched_at": str(row["fetched_at"])}
+
+
+def put_enrichment_cache(
+    cache_key: str,
+    provider: str,
+    payload: dict[str, Any],
+    fetched_at: str | None = None,
+) -> None:
+    with _lock:
+        conn = connect()
+        conn.execute(
+            """
+            INSERT INTO enrichment_cache (cache_key, provider, payload_json, fetched_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                provider = excluded.provider,
+                payload_json = excluded.payload_json,
+                fetched_at = excluded.fetched_at
+            """,
+            (cache_key, provider, json.dumps(payload, ensure_ascii=False), fetched_at or utc_now_iso()),
+        )
+        conn.commit()
+
+
+def find_enriched_card_by_word_norm(word_norm: str, exclude_card_id: int | None = None) -> dict[str, Any] | None:
+    """Find an already-enriched copy of the same word in local SQLite to avoid redundant API calls."""
+    with _lock:
+        if exclude_card_id is not None:
+            row = connect().execute(
+                """
+                SELECT id, deck_id, word, word_norm, sentence, meaning, details, examples_json, image_url,
+                       source_artist, source_title, spotify_track_id, spotify_playlist_id,
+                       created_at, box, due_at
+                FROM cards
+                WHERE word_norm = ? AND id != ? AND details != ''
+                ORDER BY CASE WHEN image_url != '' THEN 0 ELSE 1 END, LENGTH(details) DESC, id DESC
+                LIMIT 1
+                """,
+                (word_norm, int(exclude_card_id)),
+            ).fetchone()
+        else:
+            row = connect().execute(
+                """
+                SELECT id, deck_id, word, word_norm, sentence, meaning, details, examples_json, image_url,
+                       source_artist, source_title, spotify_track_id, spotify_playlist_id,
+                       created_at, box, due_at
+                FROM cards
+                WHERE word_norm = ? AND details != ''
+                ORDER BY CASE WHEN image_url != '' THEN 0 ELSE 1 END, LENGTH(details) DESC, id DESC
+                LIMIT 1
+                """,
+                (word_norm,),
+            ).fetchone()
+        return _hydrate_card(row)

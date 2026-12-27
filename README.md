@@ -1,82 +1,183 @@
 # LyricSync Studio
 
-**Spotify + YouTube entegrasyonlu, yerel (local-first) LyricsTraining dil öğrenme stüdyosu ve aralıklı tekrar (Spaced Repetition) kelime kartı uygulaması.**
+**Sevdiğin şarkıları dinlerken dil öğren: YouTube + Spotify senkron şarkı sözü oyunu, görselli kelime kartları ve akıllı Türkçe anlam quiz oyunu — tamamen ücretsiz ve bilgisayarında yerel çalışır.**
 
-## Özellikler
+> Spotify hesabın olmasa bile YouTube modu, seçkin şarkı kütüphanesi, anlık sözlük, kelime kartları ve quiz oyunu **hiçbir hesap veya ayar gerekmeden** anında çalışır.
 
-- **YouTube Entegrasyonu (Kurulumsuz)**
-  - Uygulama içinden doğrudan canlı YouTube araması veya herhangi bir YouTube linki/ID yapıştırma
-  - Gömülü YouTube IFrame oynatıcısı, 0.5x / 0.75x / 1.0x / 1.25x hız kontrolü, anlık 50 ms satır senkronizasyonu
-  - Gömülmeye kapalı videolarda tek tıkla **Gömülebilir Alternatif Bul** kurtarma
-  - 18 seçkin çok dilli başlangıç şarkısı (İngilizce, İspanyolca, Fransızca, Almanca, İtalyanca, Türkçe)
-- **Spotify Canlı & Çalma Listesi Senkronizasyonu**
-  - OAuth 2.0 Authorization Code + **PKCE** (`http://127.0.0.1:8888/callback`, Client Secret gerekmez)
-  - **Spotify Listelerim**: Tüm Spotify çalma listelerin ve **Beğenilen Şarkılar** uygulama içinde şarkı listesiyle görünür
-  - **Çalma Listesi ↔ Kelime Senkronizasyonu**: Şarkı dinlerken veya liste içinden kaydettiğin her kelime, o şarkının bulunduğu tüm Spotify çalma listelerinin kelime desteleriyle otomatik senkronlanır ve 5 kutulu aralıklı tekrarla çalışılabilir
-  - Listedeki herhangi bir şarkıyı tek tıkla **Spotify’da Çal** veya **YouTube’da Oyna** (YouTube’da oynarken kaydedilen kelimeler bile Spotify çalma listene senkronlanır)
-  - 2 sn’de bir hız-sınırına uyumlu polling (HTTP 429 `Retry-After` destekli) + 50 ms istemci enterpolasyonu ve otomatik satır sonu duraklatma/devam/geri sarma
-- **LyricsTraining Oyun Modları & Zorluklar**
-  - **Yaz (Write)**: Harf harf yazım, büyük/küçük harf, noktalama ve (isteğe bağlı) aksan toleransı, yanlış harfte kırmızı sallanma (çalma hemen durmaz)
-  - **Seç (Choice)**: 4 şık (`1–4` tuşları veya tıklama), şarkı içi ve çok dilli havuz çeldiricileri, yanlış şık elenir
-  - **Karaoke**: Dikkat dağıtmayan senkron şarkı sözü takibi ve sözlük/kart yakalama
-  - **4 Zorluk**: Başlangıç (%10), Orta (%25), İleri (%50), Uzman (%100 tüm kelimeler)
-  - **2 Oyun Stili**: **Rahat** (satır sonunda otomatik bekleme) ve **Arcade** (LyricsTraining süre/can barı + Game Over)
-  - **Skor, Kombo, S/A/B/C/D Notu, Günlük Seri, XP/Seviye ve Kişisel Rekorlar**
-- **Anlık Sözlük & Çeviri**
-  - Herhangi bir kelimeye tıklayınca telaffuz (ses + TTS), İngilizce tanım ve hedef dile çeviri (yerel SQLite önbellekli)
-- **Stüdyo (Lyrics Sync Editor — "Make a New Exercise")**
-  - Kendi YouTube alıştırmanı oluştur, ham sözleri yapıştır, video çalarken **Space** ile canlı zaman damgası bas, `±0.2 sn` ince ayar yap, `.lrc` içe/dışa aktar ve kütüphaneye kaydet
-- **Kelime Kartları (Flashcards), Görsel Hafıza & 5 Kutulu Aralıklı Tekrar**
-  - Tek tıkla veya `Ctrl+S` ile `"Sanatçı - Şarkı Adı"` otomatik destesine kesintisiz kart yakalama ve kayıtlı kelimeleri şarkı sözlerinde farklı serif font + canlı bildirimle öne çıkarma
-  - Her kart için detaylı anlam, çoklu İngilizce–Türkçe örnek cümleler ve ücretsiz Openverse/Wikimedia görsel arama (isteğe bağlı **Gemini API Key** ile yapay zeka destekli derin açıklama ve hafıza ipucu)
-  - Manuel desteler, düzenleme, yineleme koruması ve `Tekrar (10 dk)` / `Zor (1 gün)` / `İyi (3–30 gün)` görselli tekrar ekranı
+---
 
-## Hızlı Başlangıç (Windows Masaüstü Uygulaması)
+## 3 Adımda Süper Kolay Kurulum
 
-Konsol penceresi olmadan doğrudan yerel masaüstü uygulaması olarak açmak için çift tıklayın:
+Kodlama veya Git bilmene gerek yok. Windows ve macOS için aşağıdaki 3 adımı takip etmen yeterli:
+
+---
+
+### Windows İçin Kurulum
+
+#### Adım 1: Python’u Kur (Sadece 1 Kez)
+Bilgisayarında Python yoksa indirip kur:
+1. [python.org/downloads](https://www.python.org/downloads/) adresine gir ve sarı **Download Python** düğmesine bas.
+2. İndirdiğin kurulum dosyasını aç.
+3. **ÇOK ÖNEMLİ:** Açılan ilk ekranın en altındaki **`Add python.exe to PATH`** kutucuğunu **mutlaka işaretle**, ardından **Install Now**’a bas.
+
+#### Adım 2: Uygulamayı İndir
+- **En Kolay Yol (ZIP ile — Git gerekmez):**
+  1. Bu GitHub sayfasında sağ üstteki yeşil **`<> Code`** düğmesine tıkla.
+  2. **`Download ZIP`** seçeneğine bas.
+  3. İnen `.zip` dosyasına sağ tıkla → **`Tümünü Ayıkla...` (Extract All)** diyerek bir klasöre çıkar (ör. Masaüstü veya Belgeler).
+- **Alternatif (Git kullananlar için):**
+  ```powershell
+  git clone https://github.com/mehmetberkk/spotify-for-language-learn.git
+  cd spotify-for-language-learn
+  ```
+
+#### Adım 3: Logolu Uygulamaya Çift Tıkla ve Başlat!
+Çıkardığın klasörün içindeki logolu **`LyricSync Studio.exe`** dosyasına (veya `start.bat` dosyasına) **çift tıkla**:
+
 ```text
-LyricSync Studio.vbs
-```
-veya:
-```bat
-start.bat
+LyricSync Studio.exe
 ```
 
-Veya terminalden:
-```powershell
-.\.venv\Scripts\python.exe main.py
+- **İlk açılışta** gerekli Python paketlerini otomatik kurar (yaklaşık 30–60 saniye sürer) ve **LyricSync Studio** masaüstü penceresini kendiliğinden açar.
+- **Sonraki açılışlarda** logolu **`LyricSync Studio.exe`** dosyasına çift tıklaman yeterli — hiçbir siyah pencere açılmadan saniyeler içinde açılır! *(İstersen masaüstüne kısayol oluşturup görev çubuğuna da sabitleyebilirsin.)*
+
+---
+
+### macOS İçin Kurulum
+
+#### Adım 1: Python 3’ü Kur (Yoksa, Sadece 1 Kez)
+Mac’inde Python 3 yoksa [python.org/downloads](https://www.python.org/downloads/) adresinden macOS kurulum dosyasını indirip kur (veya Homebrew varsa Terminal’de `brew install python`).
+
+#### Adım 2: Uygulamayı İndir
+- GitHub’da yeşil **`<> Code`** → **`Download ZIP`** indir ve ZIP’e çift tıklayarak klasörü aç (veya `git clone https://github.com/mehmetberkk/spotify-for-language-learn.git`).
+
+#### Adım 3: Başlat!
+1. **Terminal** uygulamasını aç, `cd ` yazıp indirdiğin klasörü Terminal penceresinin içine sürükleyip **Enter**’a bas.
+2. Şu tek komutu yapıştırıp **Enter**’a bas:
+   ```bash
+   bash start-mac.command
+   ```
+- **İlk açılışta** sanal ortamı (`.venv`) ve gerekli paketleri otomatik kurar, ardından **LyricSync Studio**’yu yerel macOS penceresinde (veya gerekirse otomatik olarak Safari/Chrome’da `http://localhost:8888` adresinde) açar.
+- **Finder’dan çift tıklayarak açmak istersen** (sadece 1 kez izin ver):
+  ```bash
+  chmod +x start-mac.command
+  ```
+  Bundan sonra klasördeki **`start-mac.command`** dosyasına çift tıklayarak açabilirsin!
+
+<details>
+<summary><strong>Linux Kurulumu (Tıkla ve Aç)</strong></summary>
+
+Terminalde proje klasörüne girip şu komutu çalıştırın:
+```bash
+bash start-mac.command
+```
+veya tarayıcı modunda açmak için:
+```bash
+bash start-mac.command --web
 ```
 
-Uygulama varsayılan olarak yerel **Windows masaüstü uygulaması (`pywebview`)** penceresinde açılır.
+</details>
 
-### İsteğe Bağlı Komut Satırı Seçenekleri
-- `python main.py --web` — Masaüstü penceresi yerine tarayıcıda (`http://127.0.0.1:8888`) açar
-- `python main.py --no-browser` — Yalnızca yerel sunucuyu arka planda başlatır
-- `python main.py --port 8888` — Farklı port belirtir
+---
 
-## Spotify Bağlantısı (İsteğe Bağlı)
+## Uygulamayı Nasıl Kullanırsın?
 
-1. [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) üzerinden ücretsiz bir uygulama oluşturun.
-2. **Redirect URI** olarak `http://127.0.0.1:8888/callback` ekleyin.
-3. Uygulamada sağ üstteki **Ayarlar** simgesine tıklayın ve **Spotify Developer Client ID** alanına Client ID’nizi yapıştırıp kaydedin.
-4. Üst bardaki **Spotify Bağla** düğmesine tıklayın.
+### 1. Keşfet & Şarkıyla Dil Pratiği (YouTube)
+- **Keşfet** sekmesinde İngilizce, İspanyolca, Fransızca, Almanca, İtalyanca ve Türkçe 18 hazır şarkı seni bekler.
+- Üstteki arama çubuğuna istediğin şarkıyı yazıp **YouTube’da Ara** diyebilir veya herhangi bir YouTube linkini yapıştırıp **Linki Aç**’a basabilirsin.
+- **Oyun Modları:**
+  - **Yaz (Write):** Şarkı çalarken boş bırakılan kelimeleri doğrudan klavyeden yaz.
+  - **Seç (1–4):** 4 şıktan doğru olanı tıkla veya `1–4` tuşlarıyla seç.
+  - **Karaoke:** Boşluk olmadan senkron şarkı sözlerini takip et, bilmediğin kelimelere tıkla.
+- **Zorluklar:** Başlangıç (%10), Orta (%25), İleri (%50), Uzman (%100).
+- **Oyun Stilleri:** **Rahat** (satır sonunda seni bekler) ve **Arcade** (can/süre barı ile heyecanlı mod).
+- **Hız Kontrolü:** YouTube’da şarkıyı `0.5x`, `0.75x`, `1.0x` veya `1.25x` hızda dinleyebilirsin.
 
-> YouTube modu, seçkin kütüphane, Stüdyo, sözlük ve kelime kartları Spotify bağlantısı olmadan da tamamen çalışır.
+### 2. Anlık Sözlük & Görselli Kelime Kartları
+- Şarkı sözlerindeki **herhangi bir kelimeye tıkla** → anında telaffuzunu dinle, Türkçe çevirisini ve tanımlarını gör.
+- **Detaylı + Resimli Kart Kaydet** (veya `Ctrl + S`) ile kelimeyi o şarkının destesine kaydet.
+- Kaydettiğin kelimeler ileride başka şarkılarda karşına çıktığında farklı yazı tipiyle vurgulanır ve ekranda hatırlatma bildirimi çıkar.
+- **Kartlar** sekmesinde her kartı tıklayıp büyütebilir, kendi cümlelerini ekleyebilir, sağ/sol oklarla görsel seçebilir ve 5 kutulu **Aralıklı Tekrar (Spaced Repetition)** ile çalışabilirsin.
+
+### 3. Kelime Kartı Quiz Oyunu
+Sahip olduğun kartları eğlenceli bir oyuna dönüştürmek için **Kartlar** sekmesine gir:
+- Tek bir destedeki kartlar için sağ üstteki **Quiz Oyunu** düğmesine,
+- Tüm destelerindeki benzersiz kartlarla karışık oynamak için soldaki **Tüm Kartlarla Quiz** düğmesine tıkla.
+
+**Quiz Modları:**
+- **Anlamını Yaz (TR):** Sana yabancı kelime gösterilir, Türkçe anlamını yazarsın.
+  - **Akıllı Eşleştirme:** Birebir karttaki açıklamayı yazman gerekmez! Küçük yazım hataları, Türkçe ek farkları, yakın anlamlar veya açıklamadaki anahtar kelimelerden yeteri kadar yazdığında sistem **otomatik doğru kabul eder** ve neden kabul ettiğini gösterir.
+  - Kartta yazmayan geçerli bir eş anlamlı yazdıysan tek tıkla **Eş Anlamlıydı — Doğru Say** düğmesini kullanabilirsin.
+- **Kelimeyi Yaz:** Türkçe anlam verilir, yabancı kelimeyi yazarsın.
+- **4 Şık:** En az 4 kartın varsa hızlı çoktan seçmeli test oynarsın (`1–4` tuşları).
+- **İpuçları & Tekrar:** Takılırsan şarkıdaki cümleyi/görseli veya harf ipucunu açabilir, quiz sonunda sadece yanlış yaptığın kelimelerle **Yanlışlarla Tekrar Quiz** başlatabilirsin.
+
+### 4. Stüdyo (Kendi Alıştırmanı Oluştur)
+- Senkron sözü bulunmayan bir şarkı mı var? **Stüdyo** sekmesinde YouTube linkini yapıştır, ham şarkı sözlerini ekle ve şarkı çalarken her satırın başında **`Space`** tuşuna basarak kendi zaman damgalı alıştırmanı oluştur.
+
+---
+
+## İsteğe Bağlı Ekstralar
+
+### Spotify Bağlantısı (İsteğe Bağlı)
+Spotify hesabını bağlarsan çalma listelerin ve Beğenilen Şarkıların uygulama içinde görünür; bir şarkıdan kaydettiğin kelimeler o şarkının bulunduğu Spotify çalma listelerine otomatik senkronlanır.
+
+1. [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) adresine girip ücretsiz bir uygulama (**Create app**) oluştur.
+2. Uygulama ayarlarında **Redirect URI** alanına tam olarak şunu ekle ve kaydet:
+   ```text
+   http://127.0.0.1:8888/callback
+   ```
+3. Dashboard’daki **Client ID** değerini kopyala *(Client Secret gerekmez)*.
+4. LyricSync Studio’da **Spotify Listelerim** sekmesine (veya sağ üstteki **Ayarlar** simgesine) gir, Client ID’yi yapıştırıp **Kaydet ve Spotify’ı Bağla**’ya tıkla.
+
+> Not: Spotify üzerinden uzaktan Oynat/Duraklat/Geri Sar kontrolü için Spotify hesabının Premium olması ve bilgisayarında/telefonunda Spotify uygulamasının açık olması gerekir. Ücretsiz Spotify hesapları şarkı takibini yapabilir veya şarkıları tek tıkla **YouTube’da Oyna** ile açabilir.
+
+### Gemini API Anahtarı (İsteğe Bağlı — AI Kart Zenginleştirme)
+Uygulama hiçbir API anahtarı olmadan ücretsiz sözlük + çeviri + fotoğraf aramasıyla çalışır. İstersen sağ üstteki **Ayarlar** menüsüne kendi ücretsiz/kişisel **Gemini API Key**’ini ekleyerek şarkı bağlamına özel yapay zeka açıklamaları ve kart görselleri de üretebilirsin.
+
+---
 
 ## Klavye Kısayolları
 
-| Kısayol | İşlev |
-|---------|-------|
-| `Space` (Oyna) | Şarkıyı duraklat / devam ettir (YouTube & Spotify) |
-| `Backspace` | Aktif satırı tekrarla (`-400 ms` geriye sar) |
-| `Tab` / `→` | Aktif kelimeyi atla ve cevabı göster |
-| `1` – `4` | Seç (Choice) modunda şık işaretle |
-| `Ctrl + S` | Aktif kelimeyi şarkı destesine kart olarak yakala |
-| `Space` (Stüdyo) | Oynatma anında aktif satıra zaman damgası bas |
-| `Space` / `1-3` (Tekrar) | Kart cevabını göster / Tekrar–Zor–İyi puanla |
+| Kısayol | Nerede | İşlev |
+|---------|--------|-------|
+| `Space` | Oyna | Şarkıyı duraklat / devam ettir |
+| `Backspace` | Oyna | Aktif satırı tekrarla |
+| `Tab` veya `→` | Oyna | Aktif kelimeyi atla ve cevabı göster |
+| `1` – `4` | Oyna / Quiz | Seç modunda şık işaretle |
+| `Ctrl + S` | Oyna | Aktif kelimeyi şarkı destesine kart olarak kaydet |
+| `Enter` | Quiz | Cevabı kontrol et / Sonraki soruya geç |
+| `Space` / `1–3` | Kart Tekrarı | Cevabı göster / Tekrar–Zor–İyi puanla |
+| `Space` | Stüdyo | Oynatma anında aktif satıra zaman damgası bas |
+| `F11` | Masaüstü | Tam ekran aç / kapat |
 
-## Testler
+---
+
+## Sık Karşılaşılan Sorunlar
+
+- **`start.bat` açılıp "Python bulunamadı" diyor:**
+  Python’u kurarken **`Add python.exe to PATH`** kutucuğu işaretlenmemiş olabilir. Python kurulumunu tekrar çalıştırıp **Modify → Add Python to environment variables** seçeneğini işaretleyin veya yeniden kurun.
+- **`8888 portu zaten kullanımda` hatası:**
+  LyricSync Studio arka planda zaten açık olabilir. Diğer pencereyi kapatın veya terminalden farklı bir portla başlatın: `.\.venv\Scripts\python.exe main.py --port 8899`
+- **Bir YouTube videosu gömülü oynatmaya kapalı hatası verirse:**
+  Uygulama artık otomatik olarak `http://localhost:8888` üzerinden açılır ve gömülmeye kapalı nadir videolarda kendiliğinden **gömülebilir alternatif video** arar. İstersen video üzerindeki **Gömülebilir Alternatif Bul** veya **YouTube’da Aç** düğmesini de kullanabilirsin.
+- **Tüm verilerim nerede saklanıyor?**
+  Ayarların, kelime kartların, skorların ve önbelleklerin yalnızca kendi bilgisayarındaki `data/app.db` dosyasında saklanır; hiçbir sunucuya gönderilmez.
+
+---
+
+## Geliştiriciler İçin
 
 ```powershell
+# Masaüstü penceresi yerine tarayıcıda aç (http://localhost:8888)
+.\.venv\Scripts\python.exe main.py --web
+
+# Yalnızca yerel sunucuyu başlat
+.\.venv\Scripts\python.exe main.py --no-browser
+
+# Farklı port kullan
+.\.venv\Scripts\python.exe main.py --port 8899
+
+# Testleri çalıştır
 .\.venv\Scripts\pytest.exe -v
 ```

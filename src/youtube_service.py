@@ -151,12 +151,12 @@ CURATED_SONGS: list[dict[str, Any]] = [
         "duration_ms": 216000,
     },
     {
-        "youtube_id": "Lur-SGl3uw8",
+        "youtube_id": "Fpu5a0Bl8eY",
         "title": "99 Luftballons",
         "artist": "Nena",
         "language": "de",
         "genre": "Pop",
-        "duration_ms": 233000,
+        "duration_ms": 235000,
     },
     {
         "youtube_id": "W3q8Od5qJio",
@@ -175,12 +175,12 @@ CURATED_SONGS: list[dict[str, Any]] = [
         "duration_ms": 212000,
     },
     {
-        "youtube_id": "B4-L2nfGcuE",
+        "youtube_id": "22lISUXgSUw",
         "title": "Soldi",
         "artist": "Mahmood",
         "language": "it",
         "genre": "Pop",
-        "duration_ms": 195000,
+        "duration_ms": 201000,
     },
     {
         "youtube_id": "6fVE8kSM43I",
@@ -191,6 +191,15 @@ CURATED_SONGS: list[dict[str, Any]] = [
         "duration_ms": 244000,
     },
 ]
+
+# Old curated IDs that became unavailable/unplayable on YouTube -> working embeddable replacements
+BROKEN_CURATED_ID_MAP: dict[str, str] = {
+    "Lur-SGl3uw8": "Fpu5a0Bl8eY",
+    "B4-L2nfGcuE": "22lISUXgSUw",
+}
+
+_EMBEDDED_PLAYER_RE = re.compile(r'"embedded_player_response"\s*:\s*"((?:\\.|[^"\\])*)"')
+_LOCAL_EMBED_REFERER = "http://localhost:8888/"
 
 
 def thumbnail_for(video_id: str) -> str:
@@ -417,6 +426,112 @@ def search_youtube(
             "status": "offline",
             "results": [],
             "message": "İnternet bağlantısı yok. YouTube araması yapılamadı.",
+        }
+    finally:
+        if own_client:
+            http.close()
+
+
+def check_embeddable(
+    video_id: str,
+    *,
+    referer: str = _LOCAL_EMBED_REFERER,
+    client: httpx.Client | None = None,
+) -> bool:
+    """Return True if YouTube allows embedded playback of `video_id` from a localhost origin."""
+    vid = extract_youtube_id(video_id)
+    if not vid:
+        return False
+
+    own_client = client is None
+    http = client or httpx.Client(
+        timeout=8.0,
+        headers={
+            "User-Agent": BROWSER_UA,
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": referer,
+        },
+        follow_redirects=True,
+    )
+    try:
+        resp = http.get(
+            f"https://www.youtube.com/embed/{vid}",
+            headers={"Referer": referer},
+        )
+        if resp.status_code != 200:
+            return False
+        m = _EMBEDDED_PLAYER_RE.search(resp.text)
+        if not m:
+            # Page layout changed or consent wall — don't falsely reject
+            return True
+        raw_json = json.loads('"' + m.group(1) + '"')
+        data = json.loads(raw_json)
+        ps = data.get("previewPlayabilityStatus") or {}
+        status = str(ps.get("status") or "").upper()
+        if status and status != "OK":
+            return False
+        if ps.get("playableInEmbed") is False:
+            return False
+        return True
+    except (httpx.RequestError, OSError, json.JSONDecodeError, ValueError):
+        return True
+    finally:
+        if own_client:
+            http.close()
+
+
+def find_embeddable_alternative(
+    artist: str,
+    title: str,
+    *,
+    exclude_ids: list[str] | tuple[str, ...] | set[str] = (),
+    limit: int = 8,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Search YouTube for a verified embeddable alternative video for a song."""
+    clean_artist = (artist or "").strip()
+    clean_title = (title or "").strip()
+    base = f"{clean_artist} {clean_title}".strip()
+    if not base:
+        return {"status": "not_found", "message": "Şarkı adı veya sanatçı bilgisi eksik."}
+
+    excluded = {eid.strip() for eid in exclude_ids if eid and eid.strip()}
+    queries = [f"{base} lyrics", f"{base} official audio"]
+
+    own_client = client is None
+    http = client or httpx.Client(
+        timeout=10.0,
+        headers={
+            "User-Agent": BROWSER_UA,
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+        follow_redirects=True,
+    )
+    try:
+        seen_candidates: set[str] = set(excluded)
+        fallback_candidate: dict[str, Any] | None = None
+        for q in queries:
+            res = search_youtube(q, limit=limit, client=http)
+            if res.get("status") == "offline":
+                return res
+            for item in res.get("results") or []:
+                vid = str(item.get("youtube_id") or "")
+                if not vid or vid in seen_candidates:
+                    continue
+                seen_candidates.add(vid)
+                if fallback_candidate is None:
+                    fallback_candidate = item
+                if check_embeddable(vid, client=http):
+                    return {"status": "ok", "video": item, "verified_embeddable": True}
+
+        if fallback_candidate is not None:
+            return {
+                "status": "not_found",
+                "message": "Gömülü oynatmaya açık alternatif YouTube videosu bulunamadı.",
+            }
+        return {
+            "status": "not_found",
+            "message": "Alternatif YouTube videosu bulunamadı.",
         }
     finally:
         if own_client:

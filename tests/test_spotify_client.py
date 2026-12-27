@@ -291,9 +291,10 @@ def test_pause_play_seek_statuses(status_code: int, expected_status: str):
     assert spotify_client.play(client=client, now_fn=lambda: 1000.0)["status"] == expected_status
     assert spotify_client.seek(-50, client=client, now_fn=lambda: 1000.0)["status"] == expected_status
 
-    assert seen_requests[0][:2] == ("PUT", "/v1/me/player/pause")
-    assert seen_requests[1][:2] == ("PUT", "/v1/me/player/play")
-    assert seen_requests[2] == ("PUT", "/v1/me/player/seek", "position_ms=0")
+    put_requests = [r for r in seen_requests if r[0] == "PUT"]
+    assert put_requests[0][:2] == ("PUT", "/v1/me/player/pause")
+    assert put_requests[1][:2] == ("PUT", "/v1/me/player/play")
+    assert put_requests[2] == ("PUT", "/v1/me/player/seek", "position_ms=0")
     client.close()
 
 
@@ -334,3 +335,73 @@ def test_control_403_restriction_violated_does_not_mark_control_forbidden():
     client2 = httpx.Client(transport=httpx.MockTransport(premium_handler))
     assert spotify_client.pause(client=client2, now_fn=lambda: 1000.0)["status"] == "control_forbidden"
     client2.close()
+
+
+def test_play_auto_selects_idle_computer_device_on_404_and_falls_back_from_context():
+    db.save_tokens("tok-dev", "ref-dev", expires_at=999999, scope="s")
+    seen: list[tuple[str, str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, str(request.url.query.decode())))
+        if request.url.path == "/v1/me/player/devices":
+            return httpx.Response(
+                200,
+                json={
+                    "devices": [
+                        {"id": "phone-1", "name": "Phone", "type": "Smartphone", "is_active": False, "is_restricted": False},
+                        {"id": "pc-berk", "name": "BERK", "type": "Computer", "is_active": False, "is_restricted": False},
+                    ]
+                },
+            )
+        if request.url.path == "/v1/me/player/play":
+            if "device_id=pc-berk" not in str(request.url.query.decode()):
+                return httpx.Response(404)
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    res = spotify_client.play(track_uri="spotify:track:abc123", client=client, now_fn=lambda: 1000.0)
+    client.close()
+
+    assert res == {"status": "ok", "device_name": "BERK"}
+    assert seen[0] == ("PUT", "/v1/me/player/play", "")
+    assert seen[1] == ("GET", "/v1/me/player/devices", "")
+    assert seen[2] == ("PUT", "/v1/me/player/play", "device_id=pc-berk")
+
+
+def test_play_by_search_finds_track_and_starts_playback():
+    db.save_tokens("tok-search", "ref-search", expires_at=999999, scope="s")
+    play_payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/search":
+            return httpx.Response(
+                200,
+                json={
+                    "tracks": {
+                        "items": [
+                            {
+                                "id": "sp-viva-1",
+                                "uri": "spotify:track:sp-viva-1",
+                                "name": "Viva La Vida",
+                                "duration_ms": 242000,
+                                "artists": [{"name": "Coldplay"}],
+                                "album": {"name": "Viva", "images": [{"url": "https://img/viva.jpg"}]},
+                            }
+                        ]
+                    }
+                },
+            )
+        if request.url.path == "/v1/me/player/play":
+            import json as _json
+            play_payloads.append(_json.loads(request.content.decode()))
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    res = spotify_client.play_by_search("Coldplay", "Viva La Vida", position_ms=12000, client=client, now_fn=lambda: 1000.0)
+    client.close()
+
+    assert res["status"] == "ok"
+    assert res["track"]["id"] == "sp-viva-1"
+    assert play_payloads == [{"uris": ["spotify:track:sp-viva-1"], "position_ms": 12000}]

@@ -9,11 +9,12 @@
 import { apiFetch, escapeHtml, formatTime, showToast } from "./api.js";
 
 export class PlaylistsView {
-  constructor({ onPlayOnSpotify, onPlayOnYouTube, onReviewDeck, onConnectSpotify, onDecksChanged }) {
+  constructor({ onPlayOnSpotify, onPlayOnYouTube, onReviewDeck, onConnectSpotify, onOpenCardEditor, onDecksChanged }) {
     this.onPlayOnSpotify = onPlayOnSpotify;
     this.onPlayOnYouTube = onPlayOnYouTube;
     this.onReviewDeck = onReviewDeck;
     this.onConnectSpotify = onConnectSpotify;
+    this.onOpenCardEditor = onOpenCardEditor;
     this.onDecksChanged = onDecksChanged;
 
     this.connected = false;
@@ -365,7 +366,7 @@ export class PlaylistsView {
     wrap.innerHTML = tracks
       .map(
         (t, idx) => `
-      <div class="pl-track-row">
+      <div class="pl-track-row" data-pl-row="${idx}" title="Spotify'da çalmak için tıklayın">
         ${
           t.album_art
             ? `<img class="pl-track-art" src="${escapeHtml(t.album_art)}" alt="" loading="lazy" />`
@@ -390,8 +391,23 @@ export class PlaylistsView {
       )
       .join("");
 
+    wrap.querySelectorAll("[data-pl-row]").forEach((row) => {
+      row.addEventListener("click", (ev) => {
+        if (ev.target.closest("button")) return;
+        const t = tracks[Number(row.dataset.plRow)];
+        if (t && this.onPlayOnSpotify) {
+          this.onPlayOnSpotify({
+            track: t,
+            playlistId: plId,
+            contextUri,
+          });
+        }
+      });
+    });
+
     wrap.querySelectorAll("[data-play-sp]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
         const t = tracks[Number(btn.dataset.playSp)];
         if (t && this.onPlayOnSpotify) {
           this.onPlayOnSpotify({
@@ -404,7 +420,8 @@ export class PlaylistsView {
     });
 
     wrap.querySelectorAll("[data-play-yt]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
         const t = tracks[Number(btn.dataset.playYt)];
         if (t && this.onPlayOnYouTube) {
           this.onPlayOnYouTube({
@@ -416,7 +433,8 @@ export class PlaylistsView {
     });
 
     wrap.querySelectorAll("[data-quick-word]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
         const t = tracks[Number(btn.dataset.quickWord)];
         if (!t) return;
         this.subTab = "words";
@@ -445,7 +463,7 @@ export class PlaylistsView {
         const examples = Array.isArray(c.examples) ? c.examples : [];
         const hasImg = Boolean(c.image_url);
         return `
-      <div class="fc-row fc-row-rich ${hasImg ? "" : "no-img"}">
+      <div class="fc-row fc-row-rich ${hasImg ? "" : "no-img"}" data-pl-card-id="${c.id}">
         ${
           hasImg
             ? `<img class="fc-thumb" src="${escapeHtml(c.image_url)}" alt="${escapeHtml(c.word)}" loading="lazy" />`
@@ -469,7 +487,8 @@ export class PlaylistsView {
               ? `<div class="fc-examples">${examples
                   .map(
                     (ex) => `
-                  <div class="fc-example-item">
+                  <div class="fc-example-item ${ex.from_song ? "fc-song-example" : ""}">
+                    ${ex.from_song ? `<div class="fc-song-badge">♪ Şarkıdaki Cümle</div>` : ""}
                     <div class="fc-example-en">• ${escapeHtml(ex.text || "")}</div>
                     ${ex.translation ? `<div class="fc-example-tr">${escapeHtml(ex.translation)}</div>` : ""}
                   </div>`
@@ -480,7 +499,7 @@ export class PlaylistsView {
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;">
           <button type="button" class="btn btn-primary btn-sm" data-pl-enrich-card="${c.id}">Detaylandır</button>
-          <button type="button" class="btn btn-sm" data-pl-edit-card="${c.id}">Düzenle</button>
+          <button type="button" class="btn btn-sm" data-pl-edit-card="${c.id}">Düzenle / Görsel</button>
           <button type="button" class="btn btn-danger btn-sm" data-pl-del-card="${c.id}">Sil</button>
         </div>
       </div>
@@ -488,18 +507,28 @@ export class PlaylistsView {
       })
       .join("");
 
+    wrap.querySelectorAll(".fc-row[data-pl-card-id]").forEach((row) => {
+      row.addEventListener("click", (ev) => {
+        if (ev.target.closest("button")) return;
+        const id = Number(row.dataset.plCardId);
+        const card = cards.find((c) => c.id === id);
+        if (card && this.onOpenCardEditor) this.onOpenCardEditor(card);
+      });
+    });
+
     wrap.querySelectorAll("[data-pl-enrich-card]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
         const id = Number(btn.dataset.plEnrichCard);
         btn.disabled = true;
         btn.textContent = "Hazırlanıyor...";
         try {
           const res = await apiFetch(`/api/cards/${id}/enrich`, {
             method: "POST",
-            body: { overwrite_meaning: false },
+            body: { overwrite_meaning: true },
           });
-          const label = res.provider === "gemini" ? "Gemini AI" : "Zengin Sözlük";
-          showToast(`Kart ${label} + görsel ile güncellendi!`, "success");
+          const label = res.provider === "gemini" ? "Gemini AI (şarkı bağlamı)" : "Zengin Sözlük";
+          showToast(`Kart ${label} ile güncellendi!`, "success");
           await this.selectPlaylist(this.selectedPlaylistId);
           if (this.onDecksChanged) this.onDecksChanged();
         } catch (err) {
@@ -511,24 +540,17 @@ export class PlaylistsView {
     });
 
     wrap.querySelectorAll("[data-pl-edit-card]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
         const id = Number(btn.dataset.plEditCard);
         const card = cards.find((c) => c.id === id);
-        if (!card) return;
-        const nextMeaning = window.prompt(`"${card.word}" için anlam:`, card.meaning || "");
-        if (nextMeaning === null) return;
-        try {
-          await apiFetch(`/api/cards/${id}`, { method: "PATCH", body: { meaning: nextMeaning } });
-          showToast("Kelime güncellendi.", "success");
-          await this.selectPlaylist(this.selectedPlaylistId);
-        } catch (err) {
-          showToast(err.message || "Güncellenemedi.", "error");
-        }
+        if (card && this.onOpenCardEditor) this.onOpenCardEditor(card);
       });
     });
 
     wrap.querySelectorAll("[data-pl-del-card]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
         const id = Number(btn.dataset.plDelCard);
         try {
           await apiFetch(`/api/cards/${id}`, { method: "DELETE" });

@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -22,6 +22,7 @@ from src import (
     flashcard_service,
     lrc_service,
     playlist_sync_service,
+    quiz_service,
     spotify_client,
     youtube_service,
 )
@@ -82,6 +83,8 @@ class SettingsPatch(BaseModel):
     spotify_client_id: str | None = None
     gemini_api_key: str | None = None
     clear_gemini_key: bool = False
+    ai_auto_image: str | bool | None = None
+    ai_auto_text: str | None = None
 
 
 class PrepareBody(BaseModel):
@@ -105,7 +108,7 @@ class CardCreateBody(BaseModel):
     sentence: str = ""
     meaning: str = ""
     details: str = ""
-    examples: list[dict[str, str]] = Field(default_factory=list)
+    examples: list[dict[str, Any]] = Field(default_factory=list)
     image_url: str = ""
     auto_enrich: bool = False
 
@@ -115,7 +118,7 @@ class CardUpdateBody(BaseModel):
     sentence: str | None = None
     meaning: str | None = None
     details: str | None = None
-    examples: list[dict[str, str]] | None = None
+    examples: list[dict[str, Any]] | None = None
     image_url: str | None = None
 
 
@@ -126,7 +129,7 @@ class CaptureBody(BaseModel):
     sentence: str = ""
     meaning: str = ""
     details: str = ""
-    examples: list[dict[str, str]] = Field(default_factory=list)
+    examples: list[dict[str, Any]] = Field(default_factory=list)
     image_url: str = ""
     spotify_track_id: str = ""
     spotify_playlist_id: str | None = None
@@ -137,6 +140,15 @@ class PlayTrackBody(BaseModel):
     track_uri: str | None = None
     context_uri: str | None = None
     offset_uri: str | None = None
+    position_ms: int | None = Field(None, ge=0)
+    device_id: str | None = None
+
+
+class PlaySearchBody(BaseModel):
+    artist: str = ""
+    title: str = ""
+    spotify_track_id: str = ""
+    position_ms: int | None = Field(None, ge=0)
 
 
 class PlaylistWordBody(BaseModel):
@@ -150,11 +162,28 @@ class PlaylistWordBody(BaseModel):
 
 
 class EnrichCardBody(BaseModel):
-    overwrite_meaning: bool = False
+    overwrite_meaning: bool = True
+    generate_ai_image: bool | None = None
+
+
+class GenerateCardImageBody(BaseModel):
+    prompt: str = ""
+    meaning: str = ""
+    sentence: str = ""
+    variation: str = ""
 
 
 class RateBody(BaseModel):
     rating: str
+
+
+class QuizCheckBody(BaseModel):
+    card_id: int | None = None
+    answer: str
+    direction: str = "meaning"
+    word: str = ""
+    meaning: str = ""
+    details: str = ""
 
 
 class ExerciseBody(BaseModel):
@@ -193,7 +222,12 @@ class SessionBody(BaseModel):
 # ---------------------------------------------------------------------------
 
 @app.get("/")
-def serve_index():
+def serve_index(request: Request):
+    # YouTube blocks music video embeds when Referer is a raw IP (127.0.0.1);
+    # redirect browser hits on 127.0.0.1 -> localhost transparently.
+    if request.url.hostname == "127.0.0.1":
+        port_part = f":{request.url.port}" if request.url.port else ""
+        return RedirectResponse(url=f"http://localhost{port_part}/", status_code=307)
     index_path = STATIC_DIR / "index.html"
     if not index_path.exists():
         raise HTTPException(status_code=404, detail="Arayüz dosyası bulunamadı.")
@@ -282,7 +316,7 @@ def auth_callback(
             "a{color:#22c55e;text-decoration:none;font-weight:600}</style></head>"
             "<body><div class='box'><h2>Spotify Bağlandı</h2>"
             "<p>Artık uygulamaya dönebilirsiniz. Bu pencereyi kapatabilirsiniz.</p>"
-            "<p><a href='http://127.0.0.1:8888'>LyricSync Studio'ya Dön</a></p></div>"
+            "<p><a href='http://localhost:8888'>LyricSync Studio'ya Dön</a></p></div>"
             "<script>setTimeout(()=>window.close(),1500);</script></body></html>"
         )
     )
@@ -316,7 +350,24 @@ def playback_play(body: PlayTrackBody | None = None):
         track_uri=body.track_uri,
         context_uri=body.context_uri,
         offset_uri=body.offset_uri,
+        position_ms=body.position_ms,
+        device_id=body.device_id,
     )
+
+
+@app.post("/api/playback/play-search")
+def playback_play_search(body: PlaySearchBody):
+    return spotify_client.play_by_search(
+        artist=body.artist,
+        title=body.title,
+        spotify_track_id=body.spotify_track_id,
+        position_ms=body.position_ms,
+    )
+
+
+@app.get("/api/spotify/devices")
+def spotify_devices():
+    return spotify_client.get_devices()
 
 
 @app.post("/api/playback/seek")
@@ -371,7 +422,12 @@ def add_word_to_spotify_playlist(
             title=body.title,
         )
         if body.auto_enrich and res.get("card", {}).get("id"):
-            background_tasks.add_task(enrichment_service.enrich_card, int(res["card"]["id"]))
+            background_tasks.add_task(
+                enrichment_service.enrich_card,
+                int(res["card"]["id"]),
+                generate_ai_image=None,
+                is_auto=True,
+            )
         return res
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -401,6 +457,22 @@ def youtube_resolve(
         artist_override=artist,
         title_override=title,
         duration_ms=duration_ms,
+    )
+
+
+@app.get("/api/youtube/alternative")
+def youtube_alternative(
+    artist: str = "",
+    title: str = "",
+    exclude: str = "",
+    limit: int = Query(8, ge=1, le=20),
+):
+    exclude_ids = [part.strip() for part in exclude.split(",") if part.strip()]
+    return youtube_service.find_embeddable_alternative(
+        artist,
+        title,
+        exclude_ids=exclude_ids,
+        limit=limit,
     )
 
 
@@ -511,6 +583,16 @@ def update_settings(body: SettingsPatch):
         db.set_setting("gemini_api_key", "")
     elif body.gemini_api_key is not None and body.gemini_api_key.strip():
         db.set_setting("gemini_api_key", body.gemini_api_key.strip())
+
+    if body.ai_auto_image is not None:
+        val = "true" if str(body.ai_auto_image).lower() in ("true", "1", "yes") else "false"
+        db.set_setting("ai_auto_image", val)
+
+    if body.ai_auto_text is not None:
+        mode = body.ai_auto_text.lower().strip()
+        if mode not in ("auto", "manual"):
+            raise HTTPException(status_code=422, detail="Geçersiz AI metin modu ('auto' veya 'manual' olmalı).")
+        db.set_setting("ai_auto_text", mode)
 
     return _public_settings()
 
@@ -775,7 +857,12 @@ def add_card(deck_id: int, body: CardCreateBody, background_tasks: BackgroundTas
             image_url=body.image_url,
         )
         if body.auto_enrich and (not body.details or not body.image_url):
-            background_tasks.add_task(enrichment_service.enrich_card, int(card["id"]))
+            background_tasks.add_task(
+                enrichment_service.enrich_card,
+                int(card["id"]),
+                generate_ai_image=None,
+                is_auto=True,
+            )
         return card
     except flashcard_service.DuplicateCard as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -808,10 +895,65 @@ def update_card(card_id: int, body: CardUpdateBody):
 @app.post("/api/cards/{card_id}/enrich")
 def enrich_existing_card(card_id: int, body: EnrichCardBody | None = None):
     try:
-        overwrite = bool(body.overwrite_meaning) if body else False
-        return enrichment_service.enrich_card(card_id, overwrite_meaning=overwrite)
+        overwrite = bool(body.overwrite_meaning) if body is not None else True
+        gen_img = body.generate_ai_image if body is not None else None
+        return enrichment_service.enrich_card(
+            card_id,
+            overwrite_meaning=overwrite,
+            generate_ai_image=gen_img,
+            is_auto=False,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/cards/{card_id}/images")
+def get_card_images(
+    card_id: int,
+    q: str = "",
+    limit: int = Query(8, ge=1, le=12),
+):
+    try:
+        return enrichment_service.get_card_image_candidates(card_id, query=q, limit=limit)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/cards/{card_id}/images/generate")
+def generate_ai_image_for_card(card_id: int, body: GenerateCardImageBody | None = None):
+    card = db.get_card(card_id)
+    if card is None:
+        raise HTTPException(status_code=404, detail="Kart bulunamadı.")
+    if not enrichment_service.get_gemini_api_key():
+        raise HTTPException(
+            status_code=400,
+            detail="AI görsel üretmek için Ayarlar'dan Gemini API anahtarı ekleyin.",
+        )
+    img = enrichment_service.generate_card_image(
+        word=card["word"],
+        meaning=(body.meaning if body and body.meaning else card.get("meaning") or ""),
+        sentence=(body.sentence if body and body.sentence else card.get("sentence") or ""),
+        visual_prompt=(body.prompt if body else ""),
+        variation_seed=(body.variation if body else ""),
+    )
+    if not img:
+        raise HTTPException(status_code=502, detail="AI görsel üretilemedi, lütfen tekrar deneyin.")
+    return {"status": "ok", "image": img}
+
+
+@app.get("/api/card-images/{filename}")
+def serve_card_image(filename: str):
+    safe_name = Path(filename).name
+    if safe_name != filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="Geçersiz dosya adı.")
+    file_path = (enrichment_service.CARD_IMAGES_DIR / safe_name).resolve()
+    try:
+        file_path.relative_to(enrichment_service.CARD_IMAGES_DIR.resolve())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Geçersiz dosya yolu.")
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Görsel bulunamadı.")
+    return FileResponse(str(file_path))
 
 
 @app.delete("/api/cards/{card_id}")
@@ -867,7 +1009,13 @@ def capture_card(body: CaptureBody, background_tasks: BackgroundTasks):
             spotify_playlist_id=body.spotify_playlist_id,
         )
         if body.auto_enrich and (not body.details or not body.image_url) and res.get("card", {}).get("id"):
-            background_tasks.add_task(enrichment_service.enrich_card, int(res["card"]["id"]))
+            background_tasks.add_task(
+                enrichment_service.enrich_card,
+                int(res["card"]["id"]),
+                overwrite_meaning=bool(body.sentence.strip()),
+                generate_ai_image=None,
+                is_auto=True,
+            )
         return res
     except flashcard_service.DuplicateCard as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -891,3 +1039,44 @@ def rate_card(card_id: int, body: RateBody):
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Flashcard Quiz Game
+# ---------------------------------------------------------------------------
+
+@app.get("/api/quiz/cards")
+def get_quiz_cards(
+    deck_id: int | None = Query(None),
+    limit: int = Query(0, ge=0, le=200),
+):
+    try:
+        return quiz_service.get_quiz_cards(deck_id=deck_id, limit=limit)
+    except flashcard_service.NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/quiz/check")
+def check_quiz_answer(body: QuizCheckBody):
+    direction = (body.direction or "meaning").lower().strip()
+    if direction not in ("meaning", "word"):
+        raise HTTPException(status_code=422, detail="Geçersiz quiz yönü ('meaning' veya 'word' olmalı).")
+
+    word = body.word
+    meaning = body.meaning
+    details = body.details
+    if body.card_id is not None:
+        card = db.get_card(body.card_id)
+        if card is None:
+            raise HTTPException(status_code=404, detail="Kart bulunamadı.")
+        word = str(card.get("word") or "")
+        meaning = str(card.get("meaning") or "")
+        details = str(card.get("details") or "")
+
+    return quiz_service.evaluate_answer(
+        body.answer,
+        word=word,
+        meaning=meaning,
+        details=details,
+        direction=direction,
+    )

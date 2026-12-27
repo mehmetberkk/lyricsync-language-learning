@@ -10,9 +10,10 @@ import { apiFetch, escapeHtml, showToast } from "./api.js";
 const YT_URL_HINT = /(youtube\.com|youtu\.be|^[A-Za-z0-9_-]{11}$)/i;
 
 export class LibraryView {
-  constructor({ onPlayYouTube, onPlayExercise, onEditInStudio, onStartSpotify }) {
+  constructor({ onPlayYouTube, onPlayExercise, onPlaySpotify, onEditInStudio, onStartSpotify }) {
     this.onPlayYouTube = onPlayYouTube;
     this.onPlayExercise = onPlayExercise;
+    this.onPlaySpotify = onPlaySpotify;
     this.onEditInStudio = onEditInStudio;
     this.onStartSpotify = onStartSpotify;
 
@@ -141,7 +142,7 @@ export class LibraryView {
         (ex) => `
       <article class="song-card" data-ex-id="${ex.id}">
         <div class="song-thumb-wrap" data-play-ex="${ex.id}">
-          <img class="song-thumb" src="${escapeHtml(ex.thumbnail_url || "")}" alt="${escapeHtml(ex.title)}" loading="lazy" />
+          <img class="song-thumb" src="${escapeHtml(ex.thumbnail_url || "")}" alt="${escapeHtml(ex.title)}" loading="lazy" decoding="async" />
           <div class="song-thumb-overlay">
             <span class="play-circle" aria-hidden="true">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
@@ -156,6 +157,7 @@ export class LibraryView {
           <div class="song-footer">
             <span class="song-genre">${escapeHtml(ex.genre || "Pop")}${ex.is_curated ? "" : " · Özel"}</span>
             <div class="song-card-actions">
+              <button type="button" class="btn btn-primary btn-sm" data-spotify-ex="${ex.id}" title="Doğrudan Spotify'da çal" style="padding:3px 8px;font-size:11.5px;">Spotify</button>
               <button type="button" class="fav-btn ${ex.is_favorite ? "active" : ""}" data-fav-ex="${ex.id}" title="Favorilere ekle">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="${ex.is_favorite ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
               </button>
@@ -182,6 +184,25 @@ export class LibraryView {
         const id = Number(el.dataset.playEx);
         const ex = this.exercises.find((e) => e.id === id);
         if (ex) this.onPlayExercise(ex);
+      });
+    });
+
+    grid.querySelectorAll("[data-spotify-ex]").forEach((el) => {
+      el.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const id = Number(el.dataset.spotifyEx);
+        const ex = this.exercises.find((e) => e.id === id);
+        if (ex && this.onPlaySpotify) {
+          this.onPlaySpotify({
+            artist: ex.artist,
+            title: ex.title,
+            spotifyTrackId: ex.spotify_track_id || "",
+            durationMs: ex.duration_ms || 0,
+            exerciseId: ex.id,
+            language: ex.language || "en",
+            genre: ex.genre || "Pop",
+          });
+        }
       });
     });
 
@@ -254,7 +275,7 @@ export class LibraryView {
           (item, i) => `
         <article class="song-card">
           <div class="song-thumb-wrap" data-yt-play="${i}">
-            <img class="song-thumb" src="${escapeHtml(item.thumbnail_url)}" alt="${escapeHtml(item.title)}" loading="lazy" />
+            <img class="song-thumb" src="${escapeHtml(item.thumbnail_url)}" alt="${escapeHtml(item.title)}" loading="lazy" decoding="async" />
             <div class="song-thumb-overlay">
               <span class="play-circle" aria-hidden="true">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
@@ -268,7 +289,8 @@ export class LibraryView {
             <div class="song-footer">
               <span class="song-genre">${escapeHtml(item.channel || "YouTube")}</span>
               <div class="song-card-actions">
-                <button type="button" class="btn btn-primary btn-sm" data-yt-play="${i}">Oyna</button>
+                <button type="button" class="btn btn-primary btn-sm" data-yt-spotify="${i}" title="Doğrudan Spotify'da çal">Spotify</button>
+                <button type="button" class="btn btn-sm" data-yt-play="${i}">YouTube</button>
                 <button type="button" class="btn btn-sm" data-yt-studio="${i}">Stüdyo</button>
               </div>
             </div>
@@ -287,6 +309,21 @@ export class LibraryView {
             artist: item.artist,
             title: item.title,
             durationMs: item.duration_ms,
+          });
+        });
+      });
+
+      grid.querySelectorAll("[data-yt-spotify]").forEach((el) => {
+        el.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const item = items[Number(el.dataset.ytSpotify)];
+          if (!item || !this.onPlaySpotify) return;
+          this.onPlaySpotify({
+            artist: item.artist,
+            title: item.title,
+            durationMs: item.duration_ms || 0,
+            language: this.selectedLang !== "all" ? this.selectedLang : "en",
+            genre: "Pop",
           });
         });
       });

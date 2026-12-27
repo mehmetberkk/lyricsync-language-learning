@@ -28,9 +28,12 @@ def test_static_assets_served():
         for asset in (
             "/static/tokens.css",
             "/static/style.css",
+            "/static/icon.png",
+            "/static/icon.ico",
             "/static/js/api.js",
             "/static/js/player.js",
             "/static/js/dictionary.js",
+            "/static/js/card_editor.js",
             "/static/js/game.js",
             "/static/js/library.js",
             "/static/js/editor.js",

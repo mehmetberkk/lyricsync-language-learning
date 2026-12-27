@@ -228,6 +228,27 @@ def test_youtube_and_dictionary_endpoints(client: TestClient, monkeypatch: pytes
     assert r_dict.status_code == 200
     assert r_dict.json()["translation"] == "rüya"
 
+    monkeypatch.setattr(
+        youtube_service,
+        "find_embeddable_alternative",
+        lambda artist, title, exclude_ids=(), limit=8: {
+            "status": "ok",
+            "video": {"youtube_id": "ALTVID12345", "title": title},
+            "verified_embeddable": True,
+        },
+    )
+    r_alt = client.get(
+        "/api/youtube/alternative",
+        params={"artist": "Queen", "title": "Bohemian Rhapsody", "exclude": "fJ9rUzIMcZQ"},
+    )
+    assert r_alt.status_code == 200
+    assert r_alt.json()["video"]["youtube_id"] == "ALTVID12345"
+
+    # Direct browser hit on 127.0.0.1 redirects to localhost so YouTube embeds work
+    r_redir = client.get("http://127.0.0.1:8888/", follow_redirects=False)
+    assert r_redir.status_code == 307
+    assert r_redir.headers["location"] == "http://localhost:8888/"
+
 
 def test_exercises_sessions_and_profile_endpoints(client: TestClient):
     # Curated exercises were seeded during lifespan startup
@@ -402,6 +423,9 @@ def test_main_start_health_and_stop_on_free_port():
         resp = httpx.get(f"http://127.0.0.1:{port}/api/health", timeout=2.0)
         assert resp.status_code == 200
         assert resp.json() == {"ok": True, "version": "2.0.0"}
+        resp_local = httpx.get(f"http://localhost:{port}/api/health", timeout=2.0)
+        assert resp_local.status_code == 200
+        assert resp_local.json() == {"ok": True, "version": "2.0.0"}
     finally:
         app_main.stop_server(server, thread, timeout=5.0)
     assert not thread.is_alive()
@@ -416,3 +440,11 @@ def test_main_start_server_exits_when_port_is_busy():
         with pytest.raises(SystemExit) as exc_info:
             app_main.start_server(host="127.0.0.1", port=busy_port)
         assert exc_info.value.code == 1
+
+
+def test_desktop_window_api_custom_chrome_matches_platform(monkeypatch: pytest.MonkeyPatch):
+    win_api = app_main.DesktopWindowApi()
+    monkeypatch.setattr(app_main.sys, "platform", "win32")
+    assert win_api.uses_custom_chrome() == {"custom": True}
+    monkeypatch.setattr(app_main.sys, "platform", "darwin")
+    assert win_api.uses_custom_chrome() == {"custom": False}

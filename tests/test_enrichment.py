@@ -70,6 +70,8 @@ def test_enrich_word_free_path_with_images_and_examples():
     assert res["meaning"] == "çöküş"
     assert "İsim:" in res["details"]
     assert len(res["examples"]) >= 2
+    assert res["examples"][0]["from_song"] is True
+    assert res["examples"][0]["text"] == "get out of this slump"
     assert res["examples"][0]["translation"].startswith("TR:")
     assert res["image_url"] == "https://img.openverse.test/slump.jpg"
     assert res["image_candidates"] == ["https://img.openverse.test/slump.jpg"]
@@ -83,12 +85,14 @@ def test_enrich_word_uses_gemini_when_api_key_configured_and_mirrors_card():
         if "generativelanguage.googleapis.com" in url:
             payload = {
                 "meaning": "çöküş, ruhsal durgunluk",
+                "sentence_translation": "bu çöküşten kurtul",
                 "details": "Motivasyonun veya performansın belirgin düşüşünü anlatır. İpucu: omuzların çökmesi gibi düşün.",
                 "examples": [
                     {"text": "She finally broke out of her creative slump.", "translation": "Sonunda yaratıcı durgunluğundan kurtuldu."},
                     {"text": "The team is in a terrible slump this season.", "translation": "Takım bu sezon korkunç bir düşüşte."},
                 ],
-                "image_query": "exhausted",
+                "image_queries": ["exhausted person sitting"],
+                "image_prompt": "A tired person sitting alone on a bench at dusk",
             }
             return httpx.Response(
                 200,
@@ -108,19 +112,23 @@ def test_enrich_word_uses_gemini_when_api_key_configured_and_mirrors_card():
     c2 = flashcard_service.add_card(d2["id"], "slump", sentence="get out of this slump", meaning="")
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    res = enrichment_service.enrich_card(c1["id"], client=client)
+    res = enrichment_service.enrich_card(c1["id"], generate_ai_image=False, client=client)
     client.close()
 
     assert res["status"] == "ok"
     assert res["provider"] == "gemini"
     assert res["card"]["image_url"] == "https://img.openverse.test/exhausted.jpg"
-    assert len(res["card"]["examples"]) == 2
+    # Song lyric sentence + its translation is always included first in examples
+    assert len(res["card"]["examples"]) == 3
+    assert res["card"]["examples"][0]["from_song"] is True
+    assert res["card"]["examples"][0]["text"] == "get out of this slump"
+    assert res["card"]["examples"][0]["translation"] == "bu çöküşten kurtul"
 
     # Mirrored copy in Deck B also received details, examples, image, and meaning!
     c2_after = db.get_card(c2["id"])
     assert c2_after["image_url"] == "https://img.openverse.test/exhausted.jpg"
     assert c2_after["meaning"] == "Çöküş"
-    assert len(c2_after["examples"]) == 2
+    assert len(c2_after["examples"]) == 3
 
 
 def test_settings_hides_gemini_key_and_exposes_has_gemini_key():
@@ -135,3 +143,166 @@ def test_settings_hides_gemini_key_and_exposes_has_gemini_key():
 
         s2 = client.put("/api/settings", json={"clear_gemini_key": True}).json()
         assert s2["has_gemini_key"] is False
+
+
+def test_search_images_filters_junk_and_uses_wikimedia_commons_bitmap():
+    enrichment_service._openverse_blocked_until = 0.0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {"title": "Midnight Humping", "thumbnail": "https://img.test/bad1.jpg"},
+                        {"title": "Craters on Mercury", "thumbnail": "https://img.test/bad2.jpg"},
+                    ]
+                },
+            )
+        if "api.wikimedia.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "pages": [
+                        {
+                            "title": "File:Book.pdf",
+                            "thumbnail": {"mimetype": "application/pdf", "url": "//thumb.wikimedia.org/wikipedia/commons/thumb/a/a1/Book.pdf/60px-Book.pdf.jpg"},
+                        },
+                        {
+                            "title": "File:Tired person sitting.jpg",
+                            "thumbnail": {"mimetype": "image/jpeg", "url": "//thumb.wikimedia.org/wikipedia/commons/thumb/a/a1/Tired.jpg/60px-Tired.jpg?utm_source=x"},
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    imgs = enrichment_service.search_images("tired person", limit=4, client=client)
+    client.close()
+
+    assert len(imgs) == 1
+    assert imgs[0]["source"] == "wikimedia"
+    assert imgs[0]["url"] == "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/Tired.jpg/500px-Tired.jpg"
+
+
+def test_card_images_endpoint_and_local_ai_image_serving(tmp_path, monkeypatch):
+    monkeypatch.setattr(enrichment_service, "CARD_IMAGES_DIR", tmp_path)
+    img_bytes = b"\xff\xd8\xff\xe0" + (b"0" * 600)
+    (tmp_path / "lumps-abc123.jpg").write_bytes(img_bytes)
+
+    deck = flashcard_service.create_deck("Test Deck")
+    card = flashcard_service.add_card(deck["id"], "lumps", sentence="took my lumps", meaning="darbeler")
+
+    monkeypatch.setattr(
+        enrichment_service,
+        "search_images",
+        lambda q, extra_queries=None, limit=8, client=None: [
+            {"url": "https://img.test/boxer.jpg", "title": "Boxer", "source": "wikimedia"}
+        ],
+    )
+
+    with TestClient(app) as client:
+        r_imgs = client.get(f"/api/cards/{card['id']}/images", params={"q": "resilient boxer"})
+        assert r_imgs.status_code == 200
+        urls = [i["url"] for i in r_imgs.json()["images"]]
+        assert "/api/card-images/lumps-abc123.jpg" in urls
+        assert "https://img.test/boxer.jpg" in urls
+
+        r_file = client.get("/api/card-images/lumps-abc123.jpg")
+        assert r_file.status_code == 200
+        assert r_file.content == img_bytes
+
+        r_missing = client.get("/api/card-images/nonexistent.jpg")
+        assert r_missing.status_code == 404
+
+
+def test_token_saving_opt_in_ai_image_cache_manual_mode_and_zero_modal_calls():
+    db.set_setting("gemini_api_key", "fake-gemini-key")
+
+    gemini_text_calls = 0
+    gemini_image_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal gemini_text_calls, gemini_image_calls
+        url = str(request.url)
+        if "generativelanguage.googleapis.com" in url:
+            if "image" in url:
+                gemini_image_calls += 1
+                return httpx.Response(500)
+            gemini_text_calls += 1
+            payload = {
+                "meaning": "zorlukları göğüslemek",
+                "sentence_translation": "darbelerimi göğüsledim",
+                "details": "Zorluklara katlanmak anlamında deyim. İpucu: ringde ayakta kalmak.",
+                "examples": [{"text": "You have to take your lumps.", "translation": "Zorluklara katlanmalısın."}],
+                "image_queries": ["resilient athlete standing"],
+            }
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]},
+            )
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={"results": [{"title": "Standing", "thumbnail": "https://img.openverse.test/stand.jpg"}]},
+            )
+        if "translate.googleapis.com" in url:
+            return httpx.Response(200, json=[[["yumru", "lumps"]]])
+        return httpx.Response(404)
+
+    d1 = flashcard_service.create_deck("Token Test Deck 1")
+    d2 = flashcard_service.create_deck("Token Test Deck 2")
+    c1 = flashcard_service.add_card(d1["id"], "lumps", sentence="took my lumps", meaning="")
+    c2 = flashcard_service.add_card(d2["id"], "lumps", sentence="took my lumps", meaning="")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    # 1) Default ai_auto_image is False -> 1 Gemini text call, 0 AI image calls!
+    res1 = enrichment_service.enrich_card(c1["id"], client=client)
+    assert res1["provider"] == "gemini"
+    assert gemini_text_calls == 1
+    assert gemini_image_calls == 0
+
+    # 2) Opening Card Editor image carousel spends 0 Gemini tokens and reuses cached image_queries!
+    imgs_res = enrichment_service.get_card_image_candidates(c1["id"], client=client)
+    assert imgs_res["query"] == "resilient athlete standing"
+    assert gemini_text_calls == 1
+    assert gemini_image_calls == 0
+
+    # 3) Second Gemini enrichment of the exact same (word, sentence) hits SQLite cache -> 0 new Gemini calls!
+    res_cached = enrichment_service.enrich_word("lumps", sentence="took my lumps", client=client)
+    assert res_cached["cached"] is True
+    assert gemini_text_calls == 1
+
+    # 4) Auto-enriching a mirrored copy reuses local DB card -> 0 API calls!
+    res_reuse = enrichment_service.enrich_card(c2["id"], is_auto=True, client=client)
+    assert res_reuse["provider"] == "cache"
+    assert gemini_text_calls == 1
+
+    # 5) Manual text mode ('manual') -> auto-enrich on a brand-new word uses free path (0 Gemini calls)!
+    db.set_setting("ai_auto_text", "manual")
+    c3 = flashcard_service.add_card(d1["id"], "resilient", sentence="stay resilient", meaning="")
+    res_manual = enrichment_service.enrich_card(c3["id"], is_auto=True, client=client)
+    assert res_manual["provider"] == "free"
+    assert gemini_text_calls == 1
+    assert gemini_image_calls == 0
+
+    client.close()
+
+
+def test_settings_api_updates_ai_token_saving_preferences():
+    with TestClient(app) as client:
+        s0 = client.get("/api/settings").json()
+        assert s0["ai_auto_image"] == "false"
+        assert s0["ai_auto_text"] == "auto"
+
+        s1 = client.put(
+            "/api/settings",
+            json={"ai_auto_image": True, "ai_auto_text": "manual"},
+        ).json()
+        assert s1["ai_auto_image"] == "true"
+        assert s1["ai_auto_text"] == "manual"
+
+        assert client.put("/api/settings", json={"ai_auto_text": "invalid"}).status_code == 422

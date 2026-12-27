@@ -3,6 +3,7 @@
  */
 
 import { apiFetch, clearStatus, escapeHtml, showStatus, showToast } from "./api.js";
+import { CardEditorModal } from "./card_editor.js";
 import { WordPopover } from "./dictionary.js";
 import { StudioEditor } from "./editor.js";
 import { FlashcardsView } from "./flashcards.js";
@@ -21,17 +22,22 @@ class LyricSyncApp {
       strict_accents: "false",
       playback_speed: "1",
       spotify_client_id: "",
+      ai_auto_image: "false",
+      ai_auto_text: "auto",
     };
     this.spotifyConnected = false;
     this.hasSpotifyClientId = false;
     this.currentView = "discover";
     this.spotifyLyricsSeq = 0;
     this.enrichRefreshTimer = null;
+    this.failedYouTubeIds = new Set();
+    this.autoRescueInFlight = false;
+    this.autoRescueCount = 0;
 
     this.player = new MediaController({
       onSpotifyPlayback: (data, trackChanged) => this._handleSpotifyPlayback(data, trackChanged),
       onSpotifyStatus: (data) => this._handleSpotifyStatus(data),
-      onYouTubeError: () => {},
+      onYouTubeError: (code) => this._handleYouTubeError(code),
     });
 
     this.popover = new WordPopover({
@@ -56,6 +62,16 @@ class LyricSyncApp {
       },
     });
 
+    this.cardEditor = new CardEditorModal({
+      onChanged: async () => {
+        await Promise.all([
+          this.flashcards.refreshDecks({ reloadCards: true }),
+          this.playlists.refresh({ keepSelection: true }),
+          this.game.refreshSavedWords(),
+        ]);
+      },
+    });
+
     this.playlists = new PlaylistsView({
       onPlayOnSpotify: (payload) => this.playSpotifyPlaylistTrack(payload),
       onPlayOnYouTube: (payload) => this.playSpotifyTrackViaYouTube(payload),
@@ -66,8 +82,9 @@ class LyricSyncApp {
         await this.flashcards.startReview();
       },
       onConnectSpotify: () => this.triggerSpotifyLogin(),
+      onOpenCardEditor: (card) => this.cardEditor.open(card),
       onDecksChanged: () => {
-        this.flashcards.refreshDecks();
+        this.flashcards.refreshDecks({ reloadCards: true });
         this.game.refreshSavedWords();
       },
     });
@@ -75,6 +92,7 @@ class LyricSyncApp {
     this.library = new LibraryView({
       onPlayYouTube: (info) => this.playYouTube(info),
       onPlayExercise: (ex) => this.playExercise(ex),
+      onPlaySpotify: (info) => this.playOnSpotifyBySearch(info),
       onEditInStudio: (ex) => {
         this.studio.openWithExercise(ex);
         this.switchView("studio");
@@ -89,6 +107,7 @@ class LyricSyncApp {
 
     this.flashcards = new FlashcardsView({
       onWordsChanged: () => this.game.refreshSavedWords(),
+      onOpenCardEditor: (card) => this.cardEditor.open(card),
     });
   }
 
@@ -97,6 +116,7 @@ class LyricSyncApp {
     this._bindToolbar();
     this._bindSettingsModal();
     this._bindMiscButtons();
+    this._initDesktopWindowControls();
 
     await Promise.all([
       this._loadSettings(),
@@ -110,6 +130,55 @@ class LyricSyncApp {
 
     this.studio.setLanguages(this.library.languages);
     this._applySettingsToUi();
+  }
+
+  _initDesktopWindowControls() {
+    const controls = document.getElementById("window-controls");
+    const activateDesktopChrome = async () => {
+      if (!window.pywebview?.api) return;
+      let useCustom = true;
+      try {
+        if (typeof window.pywebview.api.uses_custom_chrome === "function") {
+          const res = await window.pywebview.api.uses_custom_chrome();
+          useCustom = Boolean(res?.custom);
+        }
+      } catch (_e) {}
+      if (useCustom) {
+        document.body.classList.add("desktop-app");
+        controls?.classList.remove("hidden");
+      }
+    };
+
+    if (window.pywebview?.api) {
+      activateDesktopChrome();
+    } else {
+      window.addEventListener("pywebviewready", activateDesktopChrome, { once: true });
+    }
+
+    document.getElementById("win-min-btn")?.addEventListener("click", () => {
+      window.pywebview?.api?.minimize?.();
+    });
+    document.getElementById("win-max-btn")?.addEventListener("click", () => {
+      window.pywebview?.api?.toggle_maximize?.();
+    });
+    document.getElementById("win-close-btn")?.addEventListener("click", () => {
+      window.pywebview?.api?.close?.();
+    });
+
+    // Double-click empty topbar area to toggle maximize/restore
+    document.getElementById("app-topbar")?.addEventListener("dblclick", (ev) => {
+      if (!window.pywebview?.api) return;
+      if (ev.target.closest("button, a, input, select")) return;
+      window.pywebview.api.toggle_maximize?.();
+    });
+
+    // F11 toggles true borderless fullscreen in desktop mode
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "F11" && window.pywebview?.api?.toggle_fullscreen) {
+        ev.preventDefault();
+        window.pywebview.api.toggle_fullscreen();
+      }
+    });
   }
 
   /* ---------------- Navigation ---------------- */
@@ -212,25 +281,80 @@ class LyricSyncApp {
   }
 
   _bindMiscButtons() {
+    document.getElementById("btn-play-on-spotify")?.addEventListener("click", async () => {
+      const tr = this.game?.track;
+      if (!tr) {
+        this.startSpotifyLive();
+        return;
+      }
+      const curPos = this.player.getPositionMs();
+      await this.playOnSpotifyBySearch({
+        artist: tr.artist,
+        title: tr.title,
+        spotifyTrackId: tr.spotifyTrackId || "",
+        durationMs: tr.durationMs || 0,
+        exerciseId: tr.exerciseId || null,
+        language: tr.language || "en",
+        genre: tr.genre || "Pop",
+        positionMs: curPos > 1000 ? curPos : 0,
+      });
+    });
+
     // YouTube non-embeddable rescue button
     document.getElementById("yt-find-alt-btn")?.addEventListener("click", async () => {
-      if (!this.game.track) return;
-      const q = `${this.game.track.artist} ${this.game.track.title} lyrics audio`;
-      showToast("Gömülebilir alternatif YouTube videosu aranıyor...", "info");
-      try {
-        const res = await apiFetch(`/api/youtube/search?q=${encodeURIComponent(q)}&limit=8`);
-        const alt = (res.results || []).find((r) => r.youtube_id !== this.game.track.youtubeId);
-        if (!alt) {
-          showToast("Alternatif video bulunamadı.", "error");
-          return;
+      await this._findAndLoadYouTubeAlternative({ auto: false });
+    });
+  }
+
+  async _handleYouTubeError(code) {
+    const vid = this.player.currentVideoId || this.game.track?.youtubeId;
+    if (vid) this.failedYouTubeIds.add(vid);
+    // Automatically rescue embed-blocked videos (101/150/153) up to 2 times per song
+    if ([101, 150, 153].includes(Number(code)) && this.game.track && this.autoRescueCount < 2) {
+      this.autoRescueCount += 1;
+      await this._findAndLoadYouTubeAlternative({ auto: true });
+    }
+  }
+
+  async _findAndLoadYouTubeAlternative({ auto = false } = {}) {
+    if (!this.game.track || this.autoRescueInFlight) return;
+    const currentId = this.player.currentVideoId || this.game.track.youtubeId;
+    if (currentId) this.failedYouTubeIds.add(currentId);
+
+    this.autoRescueInFlight = true;
+    const btn = document.getElementById("yt-find-alt-btn");
+    if (btn) btn.disabled = true;
+    showToast(
+      auto
+        ? "Bu video gömülü oynatmaya kapalı — gömülebilir alternatif otomatik aranıyor..."
+        : "Gömülebilir alternatif YouTube videosu aranıyor...",
+      "info"
+    );
+    try {
+      const qs = new URLSearchParams({
+        artist: this.game.track.artist || "",
+        title: this.game.track.title || "",
+        exclude: Array.from(this.failedYouTubeIds).join(","),
+      });
+      const res = await apiFetch(`/api/youtube/alternative?${qs.toString()}`);
+      if (res.status !== "ok" || !res.video?.youtube_id) {
+        if (!auto) {
+          showToast(res.message || "Gömülebilir alternatif video bulunamadı.", "error");
         }
-        this.game.track.youtubeId = alt.youtube_id;
-        this.player.loadYouTube(alt.youtube_id, { autoplay: true });
-        showToast(`Alternatif yüklendi: ${alt.raw_title}`, "success");
-      } catch (err) {
+        return;
+      }
+      const alt = res.video;
+      this.game.track.youtubeId = alt.youtube_id;
+      this.player.loadYouTube(alt.youtube_id, { autoplay: true });
+      showToast(`Gömülebilir alternatif yüklendi: ${alt.raw_title || alt.title}`, "success");
+    } catch (err) {
+      if (!auto) {
         showToast(err.message || "Alternatif aranamadı.", "error");
       }
-    });
+    } finally {
+      this.autoRescueInFlight = false;
+      if (btn) btn.disabled = false;
+    }
   }
 
   _setSourceUi(source) {
@@ -290,6 +414,10 @@ class LyricSyncApp {
       }
       document.getElementById("set-target-lang").value = this.settings.target_lang || "tr";
       document.getElementById("set-strict-accents").value = this.settings.strict_accents || "false";
+      const aiImgEl = document.getElementById("set-ai-auto-image");
+      if (aiImgEl) aiImgEl.value = this.settings.ai_auto_image || "false";
+      const aiTextEl = document.getElementById("set-ai-auto-text");
+      if (aiTextEl) aiTextEl.value = this.settings.ai_auto_text || "auto";
       document.getElementById("settings-spotify-logout")?.classList.toggle("hidden", !this.spotifyConnected);
       modal?.classList.remove("hidden");
     };
@@ -309,6 +437,8 @@ class LyricSyncApp {
           spotify_client_id: document.getElementById("set-spotify-client-id").value.trim(),
           target_lang: document.getElementById("set-target-lang").value,
           strict_accents: document.getElementById("set-strict-accents").value,
+          ai_auto_image: document.getElementById("set-ai-auto-image")?.value || "false",
+          ai_auto_text: document.getElementById("set-ai-auto-text")?.value || "auto",
         };
         const gemKey = document.getElementById("set-gemini-api-key")?.value.trim() || "";
         if (gemKey) patch.gemini_api_key = gemKey;
@@ -403,6 +533,8 @@ class LyricSyncApp {
       }
 
       clearStatus();
+      this.failedYouTubeIds = new Set();
+      this.autoRescueCount = 0;
       this.player.loadYouTube(data.youtube_id, { autoplay: true });
       await this.game.loadTrack(
         {
@@ -430,18 +562,175 @@ class LyricSyncApp {
   async playSpotifyPlaylistTrack({ track, playlistId, contextUri }) {
     this.startSpotifyLive();
     this.activeSpotifyPlaylistId = playlistId || null;
+    this._renderSpotifyCardMeta({
+      title: track.title,
+      artist: track.artist,
+      albumArt: track.album_art || "",
+      deviceName: "",
+    });
     try {
       const body = contextUri
-        ? { context_uri: contextUri, offset_uri: track.spotify_uri }
+        ? { context_uri: contextUri, offset_uri: track.spotify_uri, track_uri: track.spotify_uri }
         : { track_uri: track.spotify_uri };
       const res = await apiFetch("/api/playback/play", { method: "POST", body });
       if (res.status !== "ok") {
         showToast(res.message || "Spotify'da başlatılamadı (Spotify uygulamanızın açık olduğundan emin olun).", "warning", 4500);
-      } else {
-        showToast(`Spotify'da çalınıyor: ${track.title}`, "success");
+        return;
       }
+      if (res.device_name) {
+        this._renderSpotifyCardMeta({
+          title: track.title,
+          artist: track.artist,
+          albumArt: track.album_art || "",
+          deviceName: res.device_name,
+        });
+      }
+      this.player.primeSpotifyTrack({
+        id: track.track_id,
+        durationMs: track.duration_ms || 0,
+        progressMs: 0,
+        isPlaying: true,
+      });
+      const devNote = res.device_name ? ` (${res.device_name})` : "";
+      showToast(`Spotify'da çalınıyor${devNote}: ${track.title}`, "success");
+      await this._loadSpotifyLyricsForTrack({
+        id: track.track_id,
+        title: track.title,
+        artist: track.artist,
+        duration_ms: track.duration_ms || 0,
+        playlistId: playlistId || null,
+      });
     } catch (err) {
       showToast(err.message || "Spotify oynatma hatası.", "error");
+    }
+  }
+
+  async playOnSpotifyBySearch({
+    artist,
+    title,
+    spotifyTrackId = "",
+    durationMs = 0,
+    exerciseId = null,
+    language = "en",
+    genre = "Pop",
+    positionMs = 0,
+  }) {
+    if (!this.spotifyConnected) {
+      this.switchView("playlists");
+      showToast("Önce Spotify hesabını bağla, sonra şarkılar doğrudan Spotify'da çalabilir.", "info", 4500);
+      return;
+    }
+    showToast(`Spotify'da açılıyor: ${artist} — ${title}...`, "info", 2400);
+    try {
+      const res = await apiFetch("/api/playback/play-search", {
+        method: "POST",
+        body: {
+          artist: artist || "",
+          title: title || "",
+          spotify_track_id: spotifyTrackId || "",
+          position_ms: Math.max(0, Math.round(positionMs || 0)),
+        },
+      });
+      if (res.status !== "ok") {
+        showToast(res.message || "Spotify'da başlatılamadı. Spotify uygulamanızın açık olduğundan emin olun.", "warning", 4500);
+        return;
+      }
+      const spTrack = res.track || {};
+      const finalTitle = spTrack.title || title;
+      const finalArtist = spTrack.artist || artist;
+      const finalDur = Number(spTrack.duration_ms || durationMs || 0);
+      const finalPos = Math.max(0, Math.round(positionMs || 0));
+
+      this.switchView("play");
+      this._setSourceUi("spotify");
+      this.player.setSource("spotify");
+      this.player.primeSpotifyTrack({
+        id: spTrack.id || spotifyTrackId || "",
+        durationMs: finalDur,
+        progressMs: finalPos,
+        isPlaying: true,
+      });
+      this._renderSpotifyCardMeta({
+        title: finalTitle,
+        artist: finalArtist,
+        albumArt: spTrack.album_art || "",
+        deviceName: res.device_name || "",
+      });
+
+      const devNote = res.device_name ? ` (${res.device_name})` : "";
+      showToast(`Spotify'da çalınıyor${devNote}: ${finalTitle}`, "success");
+
+      // If this exact song is already loaded with lyrics, just re-tag it to Spotify without resetting progress!
+      const alreadyLoaded =
+        this.game?.track &&
+        this.game.lines?.length > 0 &&
+        this.game.track.title.toLowerCase() === finalTitle.toLowerCase() &&
+        this.game.track.artist.toLowerCase() === finalArtist.toLowerCase();
+
+      if (alreadyLoaded) {
+        this.game.track.source = "spotify";
+        if (spTrack.id) this.game.track.spotifyTrackId = spTrack.id;
+        if (finalDur > 0) this.game.track.durationMs = finalDur;
+        this.game._updatePlayPauseLabel();
+        return;
+      }
+
+      await this._loadSpotifyLyricsForTrack({
+        id: spTrack.id || spotifyTrackId || "",
+        title: finalTitle,
+        artist: finalArtist,
+        duration_ms: finalDur,
+        exerciseId,
+        language,
+        genre,
+      });
+    } catch (err) {
+      showToast(err.message || "Spotify oynatma hatası.", "error");
+    }
+  }
+
+  _renderSpotifyCardMeta({ title, artist, albumArt = "", deviceName = "" }) {
+    const tEl = document.getElementById("spotify-track-title");
+    const aEl = document.getElementById("spotify-track-artist");
+    const dEl = document.getElementById("spotify-device-name");
+    const art = document.getElementById("spotify-album-art");
+    if (tEl) tEl.textContent = title || "Bilinmeyen Parça";
+    if (aEl) aEl.textContent = artist || "";
+    if (dEl) dEl.textContent = deviceName ? `Cihaz: ${deviceName}` : "";
+    if (art && albumArt) art.src = albumArt;
+  }
+
+  async _loadSpotifyLyricsForTrack(tr) {
+    const seq = ++this.spotifyLyricsSeq;
+    try {
+      const qs = new URLSearchParams({
+        artist: tr.artist || "",
+        title: tr.title || "",
+        duration_ms: String(tr.duration_ms || 0),
+        fallback_search: "true",
+      });
+      const lyr = await apiFetch(`/api/lyrics?${qs.toString()}`);
+      if (seq !== this.spotifyLyricsSeq) return;
+
+      await this.game.loadTrack(
+        {
+          source: "spotify",
+          trackKey: `sp:${tr.id || `${tr.artist}-${tr.title}`}`,
+          spotifyTrackId: tr.id || "",
+          spotifyPlaylistId: tr.playlistId ?? this.activeSpotifyPlaylistId ?? null,
+          exerciseId: tr.exerciseId || null,
+          title: tr.title,
+          artist: tr.artist,
+          language: tr.language || "en",
+          genre: tr.genre || "Pop",
+          durationMs: tr.duration_ms || 0,
+          syncedLrc: lyr.synced_lrc || "",
+          lyricsMessage: lyr.message,
+        },
+        lyr.status === "ok" ? lyr.lines : []
+      );
+    } catch (err) {
+      showStatus(err.message || "Şarkı sözleri alınamadı.", "error");
     }
   }
 
@@ -512,43 +801,15 @@ class LyricSyncApp {
   async _handleSpotifyPlayback(data, trackChanged) {
     const tr = data.track;
     if (!tr) return;
-    document.getElementById("spotify-track-title").textContent = tr.title || "Bilinmeyen Parça";
-    document.getElementById("spotify-track-artist").textContent = tr.artist || "";
-    document.getElementById("spotify-device-name").textContent = data.device_name ? `Cihaz: ${data.device_name}` : "";
-    const art = document.getElementById("spotify-album-art");
-    if (art && tr.album_art) art.src = tr.album_art;
+    this._renderSpotifyCardMeta({
+      title: tr.title,
+      artist: tr.artist,
+      albumArt: tr.album_art || "",
+      deviceName: data.device_name || "",
+    });
 
     if (!trackChanged) return;
-    const seq = ++this.spotifyLyricsSeq;
-
-    try {
-      const qs = new URLSearchParams({
-        artist: tr.artist,
-        title: tr.title,
-        duration_ms: String(tr.duration_ms || 0),
-        fallback_search: "true",
-      });
-      const lyr = await apiFetch(`/api/lyrics?${qs.toString()}`);
-      if (seq !== this.spotifyLyricsSeq) return; // Ignore stale response after rapid track skips
-
-      await this.game.loadTrack(
-        {
-          source: "spotify",
-          trackKey: `sp:${tr.id || `${tr.artist}-${tr.title}`}`,
-          spotifyTrackId: tr.id || "",
-          spotifyPlaylistId: this.activeSpotifyPlaylistId || null,
-          title: tr.title,
-          artist: tr.artist,
-          language: "en",
-          durationMs: tr.duration_ms || 0,
-          syncedLrc: lyr.synced_lrc || "",
-          lyricsMessage: lyr.message,
-        },
-        lyr.status === "ok" ? lyr.lines : []
-      );
-    } catch (err) {
-      showStatus(err.message || "Şarkı sözleri alınamadı.", "error");
-    }
+    await this._loadSpotifyLyricsForTrack(tr);
   }
 
   _handleSpotifyStatus(data) {

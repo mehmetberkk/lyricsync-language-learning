@@ -371,6 +371,35 @@ def get_playback(
     }
 
 
+def get_devices(
+    *,
+    client: httpx.Client | None = None,
+    now_fn: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    resp, err = _request("GET", "/me/player/devices", client=client, now_fn=now_fn)
+    if err is not None:
+        return err
+    assert resp is not None
+    if resp.status_code != 200:
+        return {"status": "error", "devices": [], "message": "Spotify cihazları alınamadı."}
+    data = resp.json() or {}
+    devices = [d for d in (data.get("devices") or []) if isinstance(d, dict) and d.get("id")]
+    return {"status": "ok", "devices": devices}
+
+
+def _pick_best_device(devices: list[dict[str, Any]]) -> dict[str, Any] | None:
+    usable = [d for d in devices if not d.get("is_restricted") and d.get("id")]
+    if not usable:
+        return None
+    for d in usable:
+        if d.get("is_active"):
+            return d
+    for d in usable:
+        if str(d.get("type") or "").lower() == "computer":
+            return d
+    return usable[0]
+
+
 def _control(
     path: str,
     *,
@@ -378,14 +407,41 @@ def _control(
     json_body: dict[str, Any] | None = None,
     client: httpx.Client | None = None,
     now_fn: Callable[[], float] = time.time,
+    auto_select_device: bool = True,
 ) -> dict[str, Any]:
     resp, err = _request("PUT", path, params=params, json_body=json_body, client=client, now_fn=now_fn)
     if err is not None:
         return err
     assert resp is not None
 
+    resolved_device_name = ""
+
+    # If Spotify reports 404 (no active device), automatically find an open/idle Spotify device
+    # (e.g. Spotify Desktop open on this PC) and retry targeting that device_id!
+    if resp.status_code == 404 and auto_select_device and not (params and params.get("device_id")):
+        dev_res = get_devices(client=client, now_fn=now_fn)
+        best = _pick_best_device(dev_res.get("devices") or []) if dev_res.get("status") == "ok" else None
+        if best:
+            resolved_device_name = str(best.get("name") or "")
+            retry_params = {**(params or {}), "device_id": str(best["id"])}
+            resp2, err2 = _request(
+                "PUT",
+                path,
+                params=retry_params,
+                json_body=json_body,
+                client=client,
+                now_fn=now_fn,
+            )
+            if err2 is not None:
+                return err2
+            assert resp2 is not None
+            resp = resp2
+
     if resp.status_code in (200, 202, 204):
-        return {"status": "ok"}
+        out: dict[str, Any] = {"status": "ok"}
+        if resolved_device_name:
+            out["device_name"] = resolved_device_name
+        return out
     if resp.status_code == 403:
         err_reason = ""
         err_message = ""
@@ -414,7 +470,7 @@ def _control(
     if resp.status_code == 404:
         return {
             "status": "no_device",
-            "message": "Aktif Spotify cihazı bulunamadı. Spotify uygulamasını açıp bir parça başlatın.",
+            "message": "Açık Spotify cihazı bulunamadı. Spotify uygulamasını açıp tekrar deneyin.",
         }
     return {
         "status": "error",
@@ -423,7 +479,7 @@ def _control(
 
 
 def pause(*, client: httpx.Client | None = None, now_fn: Callable[[], float] = time.time) -> dict[str, Any]:
-    return _control("/me/player/pause", client=client, now_fn=now_fn)
+    return _control("/me/player/pause", client=client, now_fn=now_fn, auto_select_device=False)
 
 
 def play(
@@ -431,6 +487,8 @@ def play(
     track_uri: str | None = None,
     context_uri: str | None = None,
     offset_uri: str | None = None,
+    position_ms: int | None = None,
+    device_id: str | None = None,
     client: httpx.Client | None = None,
     now_fn: Callable[[], float] = time.time,
 ) -> dict[str, Any]:
@@ -441,7 +499,24 @@ def play(
             body["offset"] = {"uri": offset_uri}
     elif track_uri:
         body = {"uris": [track_uri]}
-    return _control("/me/player/play", json_body=body, client=client, now_fn=now_fn)
+
+    if position_ms is not None and position_ms >= 0:
+        if body is None:
+            body = {}
+        body["position_ms"] = int(position_ms)
+
+    params = {"device_id": device_id} if device_id else None
+    res = _control("/me/player/play", params=params, json_body=body, client=client, now_fn=now_fn)
+
+    # If playing via playlist context_uri failed (e.g. restricted/smart playlist) and we have a track URI,
+    # fall back to playing the track URI directly!
+    fallback_uri = offset_uri or track_uri
+    if res.get("status") not in ("ok", "control_forbidden", "not_connected", "auth_expired", "offline") and context_uri and fallback_uri:
+        fb_body: dict[str, Any] = {"uris": [fallback_uri]}
+        if position_ms is not None and position_ms >= 0:
+            fb_body["position_ms"] = int(position_ms)
+        res = _control("/me/player/play", params=params, json_body=fb_body, client=client, now_fn=now_fn)
+    return res
 
 
 def seek(
@@ -452,6 +527,104 @@ def seek(
 ) -> dict[str, Any]:
     pos = max(0, int(position_ms))
     return _control("/me/player/seek", params={"position_ms": pos}, client=client, now_fn=now_fn)
+
+
+def search_track(
+    artist: str,
+    title: str,
+    *,
+    client: httpx.Client | None = None,
+    now_fn: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Search Spotify catalog for the best matching track by artist and title."""
+    a = (artist or "").strip()
+    t = (title or "").strip()
+    if not a and not t:
+        return {"status": "not_found", "message": "Şarkı adı veya sanatçı belirtilmedi."}
+
+    queries: list[str] = []
+    if a and t:
+        queries.append(f"track:{t} artist:{a}")
+        queries.append(f"{a} {t}")
+    else:
+        queries.append(t or a)
+
+    for q in queries:
+        resp, err = _request(
+            "GET",
+            "/search",
+            params={"q": q, "type": "track", "limit": 5},
+            client=client,
+            now_fn=now_fn,
+        )
+        if err is not None:
+            return err
+        assert resp is not None
+        if resp.status_code != 200:
+            continue
+        items = ((resp.json() or {}).get("tracks") or {}).get("items") or []
+        if not items:
+            continue
+        item = items[0]
+        artists = ", ".join(ar.get("name", "") for ar in (item.get("artists") or []) if ar.get("name"))
+        album = item.get("album") or {}
+        images = album.get("images") or []
+        return {
+            "status": "ok",
+            "track": {
+                "id": str(item.get("id") or ""),
+                "uri": str(item.get("uri") or f"spotify:track:{item.get('id', '')}"),
+                "title": str(item.get("name") or t),
+                "artist": artists or a,
+                "album": str(album.get("name") or ""),
+                "album_art": images[0]["url"] if images else "",
+                "duration_ms": int(item.get("duration_ms") or 0),
+            },
+        }
+
+    return {"status": "not_found", "message": f"Spotify'da \"{a} - {t}\" parçası bulunamadı."}
+
+
+def play_by_search(
+    artist: str,
+    title: str,
+    *,
+    spotify_track_id: str = "",
+    position_ms: int | None = None,
+    client: httpx.Client | None = None,
+    now_fn: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Find a song on Spotify (or use its known track ID) and start playing it on an available device."""
+    track_info: dict[str, Any] | None = None
+    track_uri = ""
+    tid = (spotify_track_id or "").strip()
+    if tid:
+        track_uri = tid if tid.startswith("spotify:track:") else f"spotify:track:{tid}"
+        clean_id = track_uri.split(":")[-1]
+        track_info = {
+            "id": clean_id,
+            "uri": track_uri,
+            "title": title,
+            "artist": artist,
+            "album": "",
+            "album_art": "",
+            "duration_ms": 0,
+        }
+    else:
+        found = search_track(artist, title, client=client, now_fn=now_fn)
+        if found.get("status") != "ok":
+            return found
+        track_info = found["track"]
+        track_uri = track_info["uri"]
+
+    res = play(track_uri=track_uri, position_ms=position_ms, client=client, now_fn=now_fn)
+    if res.get("status") != "ok":
+        return res
+    return {
+        "status": "ok",
+        "device_name": res.get("device_name", ""),
+        "track": track_info,
+    }
 
 
 def get_current_user(

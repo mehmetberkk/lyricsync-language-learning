@@ -64,6 +64,23 @@ export class MediaController {
     this.spotifyControlAllowed = true;
   }
 
+  primeSpotifyTrack({ id = "", durationMs = 0, progressMs = 0, isPlaying = true } = {}) {
+    this.spotifyControlAllowed = true;
+    this.spotifyCommandSeq += 1;
+    this.spotifySuppressPollUntil = performance.now() + 2400;
+    if (id) this.spotifyTrackId = id;
+    if (durationMs > 0) this.durationMs = Number(durationMs);
+    this.isPlaying = Boolean(isPlaying);
+    this.spotifyAnchor = {
+      progressMs: Math.max(0, Math.round(progressMs)),
+      at: performance.now(),
+    };
+    if (this.lastSpotifyError) {
+      clearStatus();
+      this.lastSpotifyError = null;
+    }
+  }
+
   setSource(source) {
     if (this.source === source) return;
     if (this.source === "youtube" && this.ytPlayer && this.ytReady) {
@@ -126,6 +143,7 @@ export class MediaController {
         videoId: initialVideoId,
         playerVars: {
           autoplay: initialAutoplay ? 1 : 0,
+          enablejsapi: 1,
           rel: 0,
           modestbranding: 1,
           playsinline: 1,
@@ -134,6 +152,10 @@ export class MediaController {
         events: {
           onReady: (ev) => {
             this.ytReady = true;
+            try {
+              const iframe = ev.target.getIframe?.();
+              if (iframe) iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+            } catch (_e) {}
             try {
               ev.target.setPlaybackRate(this.playbackRate);
             } catch (_e) {}
@@ -171,12 +193,24 @@ export class MediaController {
   showYouTubeError(code) {
     const overlay = document.getElementById("yt-error-overlay");
     const desc = document.getElementById("yt-error-desc");
+    const extLink = document.getElementById("yt-open-external-link");
     if (!overlay) return;
     if (desc) {
-      desc.textContent =
-        code === 101 || code === 150
-          ? "Bu YouTube videosu kanal sahibi tarafından gömülü oynatmaya kapatılmış."
-          : `YouTube oynatma hatası (kod ${code}). Alternatif bir video deneyebilirsiniz.`;
+      if (code === 101 || code === 150) {
+        desc.textContent = "Bu YouTube videosu kanal sahibi tarafından gömülü oynatmaya kapatılmış.";
+      } else if (code === 153) {
+        desc.textContent = "YouTube oynatıcı kimlik/Referer doğrulaması başarısız oldu (kod 153). Sayfayı http://localhost:8888 üzerinden açın veya alternatif video deneyin.";
+      } else {
+        desc.textContent = `YouTube oynatma hatası (kod ${code}). Alternatif bir video deneyebilirsiniz.`;
+      }
+    }
+    if (extLink) {
+      if (this.currentVideoId) {
+        extLink.href = `https://www.youtube.com/watch?v=${encodeURIComponent(this.currentVideoId)}`;
+        extLink.classList.remove("hidden");
+      } else {
+        extLink.classList.add("hidden");
+      }
     }
     overlay.classList.remove("hidden");
   }
@@ -313,10 +347,14 @@ export class MediaController {
     return this.durationMs;
   }
 
-  async play() {
+  async play({ trackUri = null, positionMs = null } = {}) {
     if (this.source === "youtube") {
       if (this.ytPlayer && this.ytReady) {
         try {
+          if (positionMs !== null && positionMs >= 0) {
+            this.ytPendingSeek = { targetMs: Math.round(positionMs), expiresAt: performance.now() + 1000 };
+            this.ytPlayer.seekTo(positionMs / 1000, true);
+          }
           this.ytPlayer.playVideo();
           this.isPlaying = true;
           if (this.callbacks.onStateChange) {
@@ -335,11 +373,18 @@ export class MediaController {
     const prevPlaying = this.isPlaying;
     const prevAnchor = { ...this.spotifyAnchor };
     const seq = ++this.spotifyCommandSeq;
-    this.spotifySuppressPollUntil = performance.now() + 1400;
+    const targetMs = positionMs !== null && positionMs >= 0 ? Math.round(positionMs) : prevAnchor.progressMs;
+    this.spotifySuppressPollUntil = performance.now() + 1800;
     this.isPlaying = true;
-    this.spotifyAnchor = { progressMs: prevAnchor.progressMs, at: performance.now() };
+    this.spotifyAnchor = { progressMs: targetMs, at: performance.now() };
+    const body = trackUri
+      ? { track_uri: trackUri, ...(positionMs !== null && positionMs >= 0 ? { position_ms: Math.round(positionMs) } : {}) }
+      : undefined;
     try {
-      const res = await apiFetch("/api/playback/play", { method: "POST" });
+      const res = await apiFetch("/api/playback/play", {
+        method: "POST",
+        ...(body ? { body } : {}),
+      });
       if (seq !== this.spotifyCommandSeq) return res;
       if (res.status === "control_forbidden") {
         this.spotifyControlAllowed = false;
@@ -348,7 +393,7 @@ export class MediaController {
         showStatus(res.message, "warning");
       } else if (res.status === "ok") {
         this.isPlaying = true;
-        this.spotifyAnchor.at = performance.now();
+        this.spotifyAnchor = { progressMs: targetMs, at: performance.now() };
       } else {
         this.isPlaying = prevPlaying;
         this.spotifyAnchor = prevAnchor;
