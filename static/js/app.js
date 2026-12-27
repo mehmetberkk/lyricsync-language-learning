@@ -41,6 +41,11 @@ class LyricSyncApp {
       onSpotifyPlayback: (data, trackChanged) => this._handleSpotifyPlayback(data, trackChanged),
       onSpotifyStatus: (data) => this._handleSpotifyStatus(data),
       onYouTubeError: (code) => this._handleYouTubeError(code),
+      onStateChange: () => {
+        if (this.currentView === "play" && document.activeElement?.tagName === "IFRAME") {
+          window.setTimeout(() => this.game?.focusGameStage(), 80);
+        }
+      },
     });
 
     this.popover = new WordPopover({
@@ -233,10 +238,16 @@ class LyricSyncApp {
       this.player.pause();
     }
 
+    // Always clear focus from inputs/buttons on the previous hidden view
+    if (document.activeElement && document.activeElement !== document.body && typeof document.activeElement.blur === "function") {
+      document.activeElement.blur();
+    }
+
     document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
     document.querySelectorAll(".view-panel").forEach((p) => p.classList.toggle("active", p.id === `view-${viewName}`));
     if (viewName === "play") {
       this.game.refreshSavedWords();
+      this.game.focusGameStage();
     } else if (viewName === "flashcards") {
       this.flashcards.refreshDecks({ reloadCards: true });
     } else if (viewName === "playlists") {
@@ -261,31 +272,39 @@ class LyricSyncApp {
 
     document.querySelectorAll("[data-mode]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        btn.blur();
         await this._saveSettings({ mode: btn.dataset.mode });
         await this.game.prepareCurrentSong();
+        this.game.focusGameStage();
       });
     });
 
     document.querySelectorAll("[data-diff]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        btn.blur();
         await this._saveSettings({ difficulty: btn.dataset.diff });
         await this.game.prepareCurrentSong();
+        this.game.focusGameStage();
       });
     });
 
     document.querySelectorAll("[data-style]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        btn.blur();
         await this._saveSettings({ game_style: btn.dataset.style });
         this.game.arcadeLife = 100;
         this.game.arcadeGameOver = false;
         this.game._updateHud();
+        this.game.focusGameStage();
       });
     });
 
     document.getElementById("playback-speed-select")?.addEventListener("change", async (ev) => {
       const rate = ev.target.value;
+      ev.target.blur();
       await this._saveSettings({ playback_speed: rate });
       this.player.setSpeed(Number(rate));
+      this.game.focusGameStage();
     });
   }
 

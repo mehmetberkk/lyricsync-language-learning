@@ -406,3 +406,169 @@ console.log('SHORTCUTS_OK');
     )
     assert proc.returncode == 0, f"Shortcut test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "SHORTCUTS_OK" in proc.stdout
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node not installed")
+def test_game_engine_keyboard_typing_resists_slider_hidden_input_and_direct_input():
+    game_js = (STATIC / "js" / "game.js").as_uri()
+    script = f"""
+import assert from 'node:assert/strict';
+
+const winListeners = new Map();
+const docListeners = new Map();
+function makeClassList(initial = []) {{
+  const set = new Set(initial);
+  return {{
+    add: (...cls) => cls.forEach((c) => set.add(c)),
+    remove: (...cls) => cls.forEach((c) => set.delete(c)),
+    toggle: (c, force) => (force === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : force ? set.add(c) : set.delete(c)),
+    contains: (c) => set.has(c),
+  }};
+}}
+function makeEl(id, {{ tagName = 'DIV', type = '', classes = [], parentPanel = null }} = {{}}) {{
+  const elListeners = new Map();
+  const el = {{
+    id,
+    tagName,
+    type,
+    value: '',
+    textContent: '',
+    innerHTML: '',
+    disabled: false,
+    dataset: {{}},
+    style: {{}},
+    classList: makeClassList(classes),
+    addEventListener: (t, fn) => {{
+      if (!elListeners.has(t)) elListeners.set(t, []);
+      elListeners.get(t).push(fn);
+    }},
+    dispatch: (t, ev = {{}}) => {{
+      for (const fn of elListeners.get(t) || []) fn(ev);
+    }},
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    closest: (sel) => (sel === '.view-panel' ? parentPanel : null),
+    appendChild: () => {{}},
+    replaceWith: () => {{}},
+    remove: () => {{}},
+    focus: () => {{ globalThis.document.activeElement = el; }},
+    blur: () => {{ if (globalThis.document.activeElement === el) globalThis.document.activeElement = globalThis.document.body; }},
+  }};
+  return el;
+}}
+
+const playPanel = makeEl('view-play', {{ classes: ['view-panel', 'active'] }});
+const discoverPanel = makeEl('view-discover', {{ classes: ['view-panel'] }});
+const slider = makeEl('media-seek-slider', {{ tagName: 'INPUT', type: 'range', parentPanel: playPanel }});
+const hiddenSearch = makeEl('yt-search-input', {{ tagName: 'INPUT', type: 'text', parentPanel: discoverPanel }});
+const directInput = makeEl('write-direct-input', {{ tagName: 'INPUT', type: 'text', parentPanel: playPanel }});
+const lyricsStage = makeEl('lyrics-stage', {{ parentPanel: playPanel }});
+
+const elements = new Map([
+  ['view-play', playPanel],
+  ['view-discover', discoverPanel],
+  ['media-seek-slider', slider],
+  ['yt-search-input', hiddenSearch],
+  ['write-direct-input', directInput],
+  ['lyrics-stage', lyricsStage],
+  ['settings-modal', makeEl('settings-modal', {{ classes: ['hidden'] }})],
+  ['summary-modal', makeEl('summary-modal', {{ classes: ['hidden'] }})],
+  ['card-editor-modal', makeEl('card-editor-modal', {{ classes: ['hidden'] }})],
+  ['hud-score', makeEl('hud-score')],
+  ['hud-combo', makeEl('hud-combo')],
+  ['hud-progress', makeEl('hud-progress')],
+  ['hud-mistakes', makeEl('hud-mistakes')],
+  ['hud-accuracy', makeEl('hud-accuracy')],
+  ['arcade-life-wrap', makeEl('arcade-life-wrap', {{ classes: ['hidden'] }})],
+  ['choice-panel', makeEl('choice-panel', {{ classes: ['hidden'] }})],
+  ['choice-options-grid', makeEl('choice-options-grid')],
+  ['write-helper-card', makeEl('write-helper-card')],
+  ['lyrics-waiting-pill', makeEl('lyrics-waiting-pill', {{ classes: ['hidden'] }})],
+]);
+
+globalThis.document = {{
+  activeElement: null,
+  body: makeEl('body', {{ tagName: 'BODY' }}),
+  getElementById: (id) => elements.get(id) || null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  createElement: (tag) => makeEl('', {{ tagName: tag.toUpperCase() }}),
+  addEventListener: (type, fn) => {{
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  }},
+}};
+globalThis.window = {{
+  setInterval: () => 0,
+  setTimeout: () => 0,
+  clearTimeout: () => {{}},
+  focus: () => {{}},
+  localStorage: {{ getItem: () => null, setItem: () => {{}}, removeItem: () => {{}} }},
+  addEventListener: (type, fn) => {{
+    if (!winListeners.has(type)) winListeners.set(type, []);
+    winListeners.get(type).push(fn);
+  }},
+}};
+globalThis.performance = {{ now: () => 1000 }};
+
+const {{ GameEngine }} = await import('{game_js}');
+let currentSettings = {{ mode: 'write', difficulty: 'beginner', game_style: 'relaxed', strict_accents: 'false' }};
+const game = new GameEngine({{
+  player: {{ isPlaying: true, source: 'youtube', getPositionMs: () => 0, getDurationMs: () => 10000, play: async () => ({{ status: 'ok' }}), pause: async () => ({{ status: 'ok' }}) }},
+  popover: {{ isOpen: () => false, hide: () => {{}} }},
+  getSettings: () => currentSettings,
+}});
+game.lines = [{{ start_ms: 0, end_ms: 5000, text: 'hello world' }}];
+game.prepared = [{{
+  skipped: false,
+  words: [
+    {{ text: 'hello', norm: 'hello', masked: true, options: ['hello', 'world', 'night', 'light'], typed: '', solved: false, skippedWord: false, eliminated: new Set() }},
+    {{ text: 'world', norm: 'world', masked: false, options: [], typed: '', solved: true, skippedWord: false, eliminated: new Set() }},
+  ],
+}}];
+game.totalGaps = 1;
+game.activeLineIdx = 0;
+game.activeBlank = {{ lineIdx: 0, wordIdx: 0 }};
+
+function fireWinKey(key, target = globalThis.document.body, extra = {{}}) {{
+  let prevented = false;
+  const ev = {{
+    key,
+    code: extra.code || key,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    isComposing: false,
+    target,
+    preventDefault: () => {{ prevented = true; }},
+  }};
+  for (const fn of winListeners.get('keydown') || []) fn(ev);
+  return prevented;
+}}
+
+// 1) Range slider focused must NOT block typing 'h'
+assert.equal(fireWinKey('h', slider), true);
+assert.equal(game.prepared[0].words[0].typed, 'h');
+
+// 2) Hidden input on inactive Discover view must NOT block typing 'e'
+assert.equal(fireWinKey('e', hiddenSearch), true);
+assert.equal(game.prepared[0].words[0].typed, 'he');
+
+// 3) Direct input focused accepts keydown 'l' and IME input 'lo' without blocking
+assert.equal(fireWinKey('l', directInput), true);
+assert.equal(game.prepared[0].words[0].typed, 'hel');
+directInput.value = 'lo';
+directInput.dispatch('input');
+assert.equal(directInput.value, '');
+assert.equal(game.prepared[0].words[0].solved, true);
+assert.equal(game.hits, 1);
+
+console.log('GAME_TYPING_OK');
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"Game keyboard test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "GAME_TYPING_OK" in proc.stdout

@@ -2571,6 +2571,17 @@ body.desktop-app .topbar-inner {
    Saved Vocabulary Highlighting & Live Encounter Alerts
    ========================================================================== */
 
+.lyrics-stage:focus {
+  outline: none;
+}
+
+.write-direct-input {
+  flex: 1 1 180px;
+  min-width: 150px;
+  padding: 7px 11px;
+  font-size: 13px;
+}
+
 .lyric-word.saved-vocab {
   font-family: var(--font-saved);
   font-style: italic;

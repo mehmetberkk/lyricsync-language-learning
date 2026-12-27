@@ -69,10 +69,67 @@ export class GameEngine {
     // Live lyrics sync offset (effectivePosMs = mediaPosMs + lyricsOffsetMs)
     this.lyricsOffsetMs = 0;
     this.syncMismatchDismissed = false;
+    this.lastChoiceModeHintAt = 0;
+    this.iframeFocusTimer = null;
 
     this._bindControls();
     this._bindKeyboard();
     this._startSyncLoop();
+  }
+
+  _isTextEntryTarget(target) {
+    if (!target || target === document || target === window) return false;
+    if (target.id === "write-direct-input") return false;
+    const tag = (target.tagName || "").toUpperCase();
+    if (tag === "TEXTAREA" || tag === "SELECT" || Boolean(target.isContentEditable)) {
+      const panel = target.closest?.(".view-panel");
+      if (panel && !panel.classList.contains("active")) return false;
+      return true;
+    }
+    if (tag === "INPUT") {
+      const type = String(target.type || "text").toLowerCase();
+      if (["range", "button", "submit", "reset", "checkbox", "radio", "color", "file"].includes(type)) {
+        return false;
+      }
+      const panel = target.closest?.(".view-panel");
+      if (panel && !panel.classList.contains("active")) return false;
+      return true;
+    }
+    return false;
+  }
+
+  _hasBlockingOverlayOpen() {
+    if (!document.getElementById("settings-modal")?.classList.contains("hidden")) return true;
+    if (!document.getElementById("summary-modal")?.classList.contains("hidden")) return true;
+    if (!document.getElementById("card-editor-modal")?.classList.contains("hidden")) return true;
+    if (this.popover?.isOpen?.()) return true;
+    return false;
+  }
+
+  focusGameStage({ focusInput = false } = {}) {
+    const playView = document.getElementById("view-play");
+    if (!playView || !playView.classList.contains("active")) return;
+    if (this._hasBlockingOverlayOpen()) return;
+    try {
+      const active = document.activeElement;
+      if (
+        active &&
+        active !== document.body &&
+        active.id !== "write-direct-input" &&
+        active.id !== "lyrics-stage" &&
+        typeof active.blur === "function"
+      ) {
+        active.blur();
+      }
+      window.focus?.();
+      const mode = this.getSettings().mode;
+      const directInput = document.getElementById("write-direct-input");
+      if (focusInput && mode === "write" && directInput && !directInput.closest(".hidden")) {
+        directInput.focus({ preventScroll: true });
+      } else {
+        document.getElementById("lyrics-stage")?.focus?.({ preventScroll: true });
+      }
+    } catch (_e) {}
   }
 
   _offsetStorageKey() {
@@ -387,6 +444,7 @@ export class GameEngine {
       });
       slider.addEventListener("change", async () => {
         this.seekingByUser = false;
+        slider.blur();
         const dur = this.player.getDurationMs() || this.track?.durationMs || 0;
         const target = Math.round((Number(slider.value) / 1000) * dur);
         this.pausedByApp = false;
@@ -407,6 +465,11 @@ export class GameEngine {
         if (res && res.status !== "ok" && res.message) {
           showToast(res.message, "warning", 4000);
         }
+        this.focusGameStage();
+      });
+      slider.addEventListener("pointerup", () => {
+        slider.blur();
+        this.focusGameStage();
       });
     }
 
@@ -425,14 +488,53 @@ export class GameEngine {
   }
 
   _bindKeyboard() {
-    document.addEventListener("keydown", (ev) => {
+    // Reclaim keyboard focus automatically if the user clicks inside the cross-origin YouTube iframe
+    window.addEventListener("blur", () => {
+      const playView = document.getElementById("view-play");
+      if (!playView || !playView.classList.contains("active")) return;
+      if (this._hasBlockingOverlayOpen()) return;
+      if (document.activeElement?.tagName === "IFRAME") {
+        if (this.iframeFocusTimer) window.clearTimeout(this.iframeFocusTimer);
+        this.iframeFocusTimer = window.setTimeout(() => {
+          if (
+            document.getElementById("view-play")?.classList.contains("active") &&
+            !this._hasBlockingOverlayOpen() &&
+            document.activeElement?.tagName === "IFRAME"
+          ) {
+            this.focusGameStage();
+          }
+        }, 180);
+      }
+    });
+
+    // Clicking anywhere on the lyrics stage reclaims keyboard focus for instant typing
+    document.getElementById("lyrics-stage")?.addEventListener("pointerdown", () => {
+      if (!this._hasBlockingOverlayOpen()) {
+        window.setTimeout(() => this.focusGameStage(), 0);
+      }
+    });
+
+    // Direct input fallback for IME / dead keys / mobile / WebView2 focus edge cases
+    const directInput = document.getElementById("write-direct-input");
+    if (directInput) {
+      directInput.addEventListener("input", () => {
+        const val = directInput.value;
+        if (!val) return;
+        directInput.value = "";
+        if (this.getSettings().mode !== "write") return;
+        for (const ch of val) {
+          if (ch.trim()) this.handleTypedChar(ch);
+        }
+      });
+    }
+
+    window.addEventListener("keydown", (ev) => {
       // Only active when Play view is visible
       const playView = document.getElementById("view-play");
       if (!playView || !playView.classList.contains("active")) return;
 
-      // Ignore if typing inside an input/textarea/select or modal open
-      const tag = (ev.target?.tagName || "").toUpperCase();
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      // Ignore if typing inside an actual visible text input/textarea/select or modal open
+      if (this._isTextEntryTarget(ev.target)) return;
       if (!document.getElementById("settings-modal")?.classList.contains("hidden")) return;
       if (!document.getElementById("summary-modal")?.classList.contains("hidden")) return;
       if (!document.getElementById("card-editor-modal")?.classList.contains("hidden")) return;
@@ -502,13 +604,35 @@ export class GameEngine {
       }
 
       const settings = this.getSettings();
-      if (settings.mode === "choice" && ["1", "2", "3", "4"].includes(ev.key)) {
-        ev.preventDefault();
-        this.chooseOption(Number(ev.key) - 1);
+      if (settings.mode === "choice") {
+        const digit =
+          ["1", "2", "3", "4"].includes(ev.key)
+            ? ev.key
+            : ev.code === "Digit1" || ev.code === "Numpad1"
+            ? "1"
+            : ev.code === "Digit2" || ev.code === "Numpad2"
+            ? "2"
+            : ev.code === "Digit3" || ev.code === "Numpad3"
+            ? "3"
+            : ev.code === "Digit4" || ev.code === "Numpad4"
+            ? "4"
+            : "";
+        if (digit) {
+          ev.preventDefault();
+          this.chooseOption(Number(digit) - 1);
+          return;
+        }
+        if (ev.key.length === 1 && /\p{L}/u.test(ev.key)) {
+          const now = performance.now();
+          if (now - this.lastChoiceModeHintAt > 6000) {
+            this.lastChoiceModeHintAt = now;
+            showToast("Şu an 'Seç (1–4)' modundasın — klavyeden kelime yazmak için üstten 'Yaz' moduna geç.", "info", 3800);
+          }
+        }
         return;
       }
 
-      if (settings.mode === "write" && ev.key.length === 1) {
+      if (settings.mode === "write" && ev.key.length === 1 && !ev.isComposing) {
         const stripAccents = settings.strict_accents !== "true";
         const chNorm = normalize(ev.key, stripAccents);
         if (chNorm) {
@@ -1280,12 +1404,14 @@ export class GameEngine {
       ev.stopPropagation();
       if (lineIdx !== this.activeLineIdx) {
         this.seekToLine(lineIdx, { blankWordIdx: wordIdx });
+        this.focusGameStage();
         return;
       }
       this.activeBlank = { lineIdx, wordIdx };
       this.blankShownAt = performance.now();
       this._syncActiveBlankClasses();
       this._renderChoicePanel();
+      this.focusGameStage();
     });
     return slot;
   }

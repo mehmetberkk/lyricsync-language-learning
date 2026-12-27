@@ -212,6 +212,8 @@ export class CardEditorModal {
         const srcLabel =
           cur.source === "ai"
             ? "AI Görsel"
+            : cur.source === "bing"
+            ? "Web"
             : cur.source === "wikimedia"
             ? "Wikimedia"
             : cur.source === "openverse"
@@ -435,6 +437,20 @@ export class CardEditorModal {
       if (qInput) {
         qInput.value = prevImgQuery || res.image_query || "";
       }
+
+      // Refresh candidate images using the newly enriched song context & meaning
+      try {
+        const imgRes = await apiFetch(`/api/cards/${this.card.id}/images?limit=8`);
+        if (this.isOpen() && this.card?.id === updated?.id && Array.isArray(imgRes?.images) && imgRes.images.length) {
+          const curUrl = this._selectedImageUrl();
+          this.images = imgRes.images;
+          const keepIdx = curUrl ? this.images.findIndex((i) => i.url === curUrl) : -1;
+          // Jump to first newly found contextual photo if card had no image yet
+          this.imageIdx = keepIdx >= 0 ? keepIdx : 0;
+          if (qInput && imgRes.query && !prevImgQuery) qInput.value = imgRes.query;
+          this._renderImageStage();
+        }
+      } catch (_e) {}
 
       const label =
         res.provider && res.provider !== "free" && res.provider !== "cache"

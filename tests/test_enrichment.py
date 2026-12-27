@@ -764,3 +764,67 @@ def test_detaylandir_endpoints_are_strictly_context_only_and_never_generate_ai_i
         r_gen_card = client.post(f"/api/cards/{card_with_img['id']}/images/generate")
         assert r_gen_card.status_code == 200
         assert len(ai_image_calls) == 2
+
+
+def test_bing_image_search_and_bilingual_context_queries():
+    seen_bing_queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "translate.googleapis.com" in url:
+            q = request.url.params.get("q", "")
+            if "pencere pervaz" in q.lower():
+                return httpx.Response(200, json=[[["window sill", q]]])
+            if "yağmurda yürüyen" in q.lower():
+                return httpx.Response(200, json=[[["lonely man walking in rain", q]]])
+            return httpx.Response(200, json=[[[q, q]]])
+        if "bing.com/images/async" in url:
+            q = request.url.params.get("q", "")
+            seen_bing_queries.append(q)
+            good_meta = json.dumps(
+                {
+                    "turl": f"https://ts1.mm.bing.net/th?id=OIP.{len(seen_bing_queries)}",
+                    "murl": "https://example.com/photo.jpg",
+                    "t": f"Photo for {q}",
+                }
+            ).replace('"', "&quot;")
+            bad_meta = json.dumps(
+                {
+                    "turl": "https://ts1.mm.bing.net/th?id=OIP.BAD",
+                    "t": "Free clipart worksheet definition",
+                }
+            ).replace('"', "&quot;")
+            return httpx.Response(
+                200,
+                text=f'<a class="iusc" m="{bad_meta}"></a><a class="iusc" m="{good_meta}"></a>',
+            )
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    # 1) Contextual English word + lyric sentence + Turkish meaning produces bilingual queries
+    ctx = enrichment_service.search_contextual_images(
+        "sill",
+        sentence="Sunlight resting on the wooden window sill",
+        meaning="pencere pervazı",
+        lang="en",
+        limit=6,
+        client=client,
+    )
+    assert ctx["images"]
+    assert all(img["source"] == "bing" for img in ctx["images"])
+    assert not any("BAD" in img["url"] for img in ctx["images"])
+    assert any("window sill" in q.lower() for q in ctx["queries"])
+    assert any("pencere pervazı" in q.lower() for q in ctx["queries"])
+
+    # 2) Turkish manual search query searches both Turkish and translated English
+    tr_res = enrichment_service.search_contextual_images(
+        "yağmurda yürüyen yalnız adam",
+        limit=6,
+        client=client,
+    )
+    assert tr_res["images"]
+    assert "yağmurda yürüyen yalnız adam" in tr_res["queries"]
+    assert any("lonely man walking in rain" in q.lower() for q in tr_res["queries"])
+    client.close()
+

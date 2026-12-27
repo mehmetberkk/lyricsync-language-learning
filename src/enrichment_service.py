@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html as html_lib
 import json
 import os
 import re
@@ -143,19 +144,56 @@ VALID_AI_PROVIDERS = ("auto", *AI_PROVIDERS.keys())
 
 GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
 FREE_DICT_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/{word}"
+BING_IMAGES_ASYNC_URL = "https://www.bing.com/images/async"
 OPENVERSE_URL = "https://api.openverse.org/v1/images/"
 WIKIMEDIA_COMMONS_SEARCH_URL = "https://api.wikimedia.org/core/v1/commons/search/page"
 WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
 USER_AGENT = "LyricSyncStudio/2.0 (https://localhost)"
+BING_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
+    "Accept-Language": "en-US,en;q=0.9,tr;q=0.8",
+}
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WIKI_THUMB_SIZE_RE = re.compile(r"/\d+px-")
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
+_BING_META_RE = re.compile(r'\bm="(\{[^"]+\})"')
+_TURKISH_CHAR_RE = re.compile(r"[çğıöşüÇĞİÖŞÜ]")
+_WORD_TOKEN_RE = re.compile(r"[A-Za-zçğıöşüÇĞİÖŞÜ'’-]+")
+_CONTEXT_STOPWORDS = frozenset(
+    {
+        "i", "me", "my", "mine", "myself", "you", "your", "yours", "yourself",
+        "he", "him", "his", "she", "her", "hers", "it", "its", "we", "us", "our",
+        "they", "them", "their", "the", "a", "an", "and", "or", "but", "if", "so",
+        "as", "of", "at", "by", "for", "with", "about", "into", "through", "from",
+        "up", "down", "in", "out", "on", "off", "over", "under", "to", "too",
+        "very", "just", "only", "now", "then", "here", "there", "when", "where",
+        "why", "how", "all", "any", "both", "each", "few", "more", "most", "some",
+        "such", "no", "nor", "not", "own", "same", "than", "that", "this", "these",
+        "those", "is", "am", "are", "was", "were", "be", "been", "being", "have",
+        "has", "had", "do", "does", "did", "will", "would", "shall", "should",
+        "can", "could", "may", "might", "must", "im", "ive", "id", "ill", "youre",
+        "youve", "hes", "shes", "its", "were", "theyre", "dont", "doesnt", "didnt",
+        "cant", "wont", "aint", "gonna", "wanna", "gotta", "yeah", "yea", "oh",
+        "ooh", "ah", "uh", "la", "na", "hey", "like", "know", "got", "get", "make",
+        "made", "let", "say", "said", "see", "come", "came", "go", "went", "take",
+        "took", "one", "two", "still", "even", "ever", "never", "back", "way",
+        "ve", "veya", "ama", "fakat", "bir", "bu", "su", "o", "ben", "sen", "biz",
+        "siz", "onlar", "da", "de", "ki", "mi", "mu", "ile", "icin", "gibi", "cok",
+        "daha", "en", "ne", "nasil", "neden", "kadar", "olarak", "olan", "olmak",
+        "etmek", "yapmak", "sey", "biraz", "icinde", "uzerinde", "anlam", "demek",
+    }
+)
 _BAD_IMAGE_TITLE_RE = re.compile(
     r"\b(svg|pdf|logo|icon|flag|coat of arms|emblem|seal|map|diagram|chart|graph|census|"
     r"signature|autograph|grave|cemetery|tombstone|fort|asteroid|planet|crater|mercury|"
     r"humping|porn|nude|nsfw|geograph\.org\.uk|sheet music|book cover|magazine|newspaper|"
-    r"screenshot|band|concert|album|discography|statue of|monument)\b",
+    r"screenshot|band|concert|album|discography|statue of|monument|"
+    r"clipart|coloring page|worksheet|crossword|scrabble|word art|flashcard|definition|"
+    r"pronunciation|dictionary|thesaurus|grammar|lyrics|chords|quote|meme)\b",
     re.IGNORECASE,
 )
 
@@ -421,6 +459,169 @@ def _upgrade_wikimedia_thumb(url: str, width: int = 500) -> str:
     return u
 
 
+def _search_bing_images(q: str, limit: int, http: httpx.Client, seen: set[str]) -> list[dict[str, str]]:
+    """Fetch high-relevance photographic thumbnails from Bing Images (works natively in EN & TR)."""
+    out: list[dict[str, str]] = []
+    if not q or limit <= 0:
+        return out
+    try:
+        r = http.get(
+            BING_IMAGES_ASYNC_URL,
+            params={
+                "q": q,
+                "first": 1,
+                "count": max(12, limit * 3),
+                "mmasync": 1,
+                "adlt": "strict",
+            },
+            headers=BING_HEADERS,
+        )
+        if r.status_code != 200 or not r.text:
+            return out
+        for raw_meta in _BING_META_RE.findall(r.text):
+            try:
+                obj = json.loads(html_lib.unescape(raw_meta))
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            # Prefer Bing's fast CDN thumbnail (turl) which never 403-hotlink-blocks
+            url = str(obj.get("turl") or obj.get("murl") or "").strip()
+            title = str(obj.get("t") or q).strip()
+            if not url or not url.startswith(("http://", "https://")) or url in seen:
+                continue
+            if not _is_good_photo_candidate(url, title):
+                continue
+            seen.add(url)
+            out.append({"url": url, "title": title[:110], "source": "bing"})
+            if len(out) >= limit:
+                break
+    except (httpx.RequestError, OSError, ValueError):
+        pass
+    return out
+
+
+def _looks_turkish(text: str) -> bool:
+    if not text:
+        return False
+    if _TURKISH_CHAR_RE.search(text):
+        return True
+    toks = {normalize(t) for t in _WORD_TOKEN_RE.findall(text)}
+    tr_hints = {
+        "ve", "bir", "icin", "gibi", "olan", "olmak", "etmek", "yapmak", "adam",
+        "kadin", "insan", "cocuk", "gece", "gunes", "yagmur", "deniz", "dag", "yol",
+        "kalp", "goz", "el", "ev", "pencere", "sokak", "sehir", "uzgun", "mutlu",
+        "yalniz", "karanlik", "isik", "ates", "su", "ruzgar", "bulut", "yildiz",
+    }
+    return bool(toks & tr_hints)
+
+
+def _extract_meaning_core(meaning: str) -> str:
+    raw = (meaning or "").strip()
+    if not raw:
+        return ""
+    raw = re.sub(r"\([^)]*\)", " ", raw)
+    first = re.split(r"[;,\n|/•·—–]", raw, maxsplit=1)[0].strip()
+    words = [w for w in first.split() if w][:6]
+    return " ".join(words).strip(" .:-")
+
+
+def _extract_sentence_context_query(word: str, sentence: str) -> str:
+    clean_w = (word or "").strip()
+    clean_s = (sentence or "").strip()
+    if not clean_w or not clean_s:
+        return ""
+    tokens = _WORD_TOKEN_RE.findall(clean_s)
+    if not tokens:
+        return ""
+    w_norm = normalize(clean_w)
+    target_idx = next((i for i, t in enumerate(tokens) if normalize(t) == w_norm), -1)
+
+    neighbors: list[tuple[int, str]] = []
+    seen_norms = {w_norm}
+    for idx, tok in enumerate(tokens):
+        tn = normalize(tok)
+        if not tn or len(tn) < 3 or tn in seen_norms or tn in _CONTEXT_STOPWORDS:
+            continue
+        seen_norms.add(tn)
+        dist = abs(idx - target_idx) if target_idx >= 0 else idx
+        neighbors.append((dist, tok.lower()))
+
+    neighbors.sort(key=lambda item: item[0])
+    picked = [tok for _, tok in neighbors[:3]]
+    if not picked:
+        return ""
+    return f"{clean_w} {' '.join(picked)}".strip()
+
+
+def build_contextual_image_queries(
+    word: str = "",
+    *,
+    sentence: str = "",
+    meaning: str = "",
+    lang: str = "en",
+    manual_query: str = "",
+    cached_queries: list[str] | None = None,
+    http: httpx.Client | None = None,
+) -> list[str]:
+    """Build prioritized bilingual (EN + TR) visual search queries from context sentence, meaning, or manual query."""
+    queries: list[str] = []
+    seen_low: set[str] = set()
+
+    def _add(q: str) -> None:
+        cleaned = " ".join((q or "").strip().split())
+        if cleaned and cleaned.lower() not in seen_low:
+            seen_low.add(cleaned.lower())
+            queries.append(cleaned)
+
+    manual = (manual_query or "").strip()
+    if manual:
+        _add(manual)
+        if http is not None and _looks_turkish(manual):
+            en_tr = _translate_text(manual, "tr", "en", http)
+            if en_tr and en_tr.lower() != manual.lower():
+                _add(en_tr)
+        return queries[:3]
+
+    # 1. Pre-computed AI visual scene queries (0 extra tokens if cached)
+    for cq in cached_queries or []:
+        _add(cq)
+
+    clean_w = (word or "").strip()
+    meaning_core = _extract_meaning_core(meaning)
+
+    # 2. Contextual meaning (both translated English visual phrase + native Turkish phrase)
+    if meaning_core:
+        if http is not None and _looks_turkish(meaning_core):
+            en_meaning = _translate_text(meaning_core, "tr", "en", http)
+            if en_meaning:
+                en_clean = " ".join(en_meaning.strip().split())
+                if clean_w and normalize(clean_w) not in normalize(en_clean) and len(en_clean.split()) <= 3:
+                    _add(f"{clean_w} {en_clean}")
+                else:
+                    _add(en_clean)
+        elif clean_w and normalize(meaning_core) != normalize(clean_w):
+            _add(f"{clean_w} {meaning_core}")
+        _add(meaning_core)
+
+    # 3. Context words extracted directly from the song lyric sentence around the word
+    sent_q = _extract_sentence_context_query(clean_w, sentence)
+    if sent_q:
+        _add(sent_q)
+        if http is not None and lang != "en" and lang:
+            en_sent = _translate_text(sent_q, lang, "en", http)
+            if en_sent and en_sent.lower() != sent_q.lower():
+                _add(en_sent)
+
+    # 4. Bare word fallback (prefer concrete photo framing only when no context existed)
+    if clean_w:
+        if not queries and lang == "en":
+            _add(f"{clean_w} photo scene")
+        _add(clean_w)
+
+    return queries[:4]
+
+
 def _search_openverse(q: str, limit: int, http: httpx.Client, seen: set[str]) -> list[dict[str, str]]:
     global _openverse_blocked_until
     if time.time() < _openverse_blocked_until:
@@ -519,7 +720,7 @@ def search_images(
     limit: int = 8,
     client: httpx.Client | None = None,
 ) -> list[dict[str, str]]:
-    """Find clean, meaning-specific photographic thumbnails across Openverse, Wikimedia Commons, and Wikipedia."""
+    """Find context-accurate photographic thumbnails across Bing Images (EN+TR), Openverse, Wikimedia, and Wikipedia."""
     queries: list[str] = []
     for raw in [query, *(extra_queries or [])]:
         cleaned = (raw or "").strip()
@@ -529,24 +730,37 @@ def search_images(
         return []
 
     own_client = client is None
-    http = client or httpx.Client(timeout=8.0, headers={"User-Agent": USER_AGENT})
+    http = client or httpx.Client(timeout=8.0, follow_redirects=True, headers={"User-Agent": USER_AGENT})
     images: list[dict[str, str]] = []
     seen: set[str] = set()
 
     try:
-        # 1. Try Openverse (when not rate-limited; fast and great for mocks & fresh quotas)
+        # 1. Bing Images Async (primary: works natively in both English & Turkish with rich visual relevance)
+        if len(queries) > 1:
+            per_q = max(3, (limit + len(queries) - 1) // min(len(queries), 3))
+            for q in queries[:3]:
+                if len(images) >= limit:
+                    break
+                images.extend(_search_bing_images(q, min(per_q, limit - len(images)), http, seen))
+        if len(images) < limit:
+            for q in queries:
+                if len(images) >= limit:
+                    break
+                images.extend(_search_bing_images(q, limit - len(images), http, seen))
+
+        # 2. Openverse fallback
         for q in queries:
             if len(images) >= limit:
                 break
             images.extend(_search_openverse(q, limit - len(images), http, seen))
 
-        # 2. Wikimedia Commons Core v1 (bitmap photographs, no 10/day quota wall)
+        # 3. Wikimedia Commons Core v1 fallback
         for q in queries:
             if len(images) >= limit:
                 break
             images.extend(_search_wikimedia_commons(q, limit - len(images), http, seen))
 
-        # 3. Wikipedia PageImages filtered fallback
+        # 4. Wikipedia PageImages fallback
         for q in queries:
             if len(images) >= limit:
                 break
@@ -556,6 +770,44 @@ def search_images(
             http.close()
 
     return images[:limit]
+
+
+def search_contextual_images(
+    query: str,
+    *,
+    sentence: str = "",
+    meaning: str = "",
+    lang: str = "en",
+    limit: int = 8,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Search images using bilingual context (word + lyric sentence + TR/EN meaning or manual query)."""
+    cleaned_q = (query or "").strip()
+    if not cleaned_q:
+        return {"query": "", "queries": [], "images": []}
+
+    own_client = client is None
+    http = client or httpx.Client(timeout=8.0, follow_redirects=True, headers={"User-Agent": USER_AGENT})
+    try:
+        has_context = bool((sentence or "").strip() or (meaning or "").strip())
+        if has_context:
+            qs = build_contextual_image_queries(
+                word=cleaned_q,
+                sentence=sentence,
+                meaning=meaning,
+                lang=lang,
+                http=http,
+            )
+        else:
+            qs = build_contextual_image_queries(manual_query=cleaned_q, http=http)
+
+        primary = qs[0] if qs else cleaned_q
+        extras = qs[1:] if len(qs) > 1 else []
+        imgs = search_images(primary, extra_queries=extras, limit=limit, client=http)
+        return {"query": primary, "queries": qs or [cleaned_q], "images": imgs}
+    finally:
+        if own_client:
+            http.close()
 
 
 def _save_generated_image_bytes(
@@ -1354,6 +1606,15 @@ def enrich_free(
             examples.append({"text": ex_txt, "translation": tr_ex})
 
         final_examples = _prepend_song_sentence_example(examples, sentence, sentence_tr)
+        ctx_queries = build_contextual_image_queries(
+            word=word,
+            sentence=sentence,
+            meaning=meaning,
+            lang=source_lang,
+            http=http,
+        )
+        if not ctx_queries:
+            ctx_queries = [word]
 
         return {
             "provider": "free",
@@ -1362,8 +1623,8 @@ def enrich_free(
             "sentence_translation": sentence_tr,
             "details": "\n".join(detail_parts).strip(),
             "examples": final_examples,
-            "image_query": word,
-            "image_queries": [word],
+            "image_query": ctx_queries[0],
+            "image_queries": ctx_queries,
             "image_prompt": "",
         }
     finally:
@@ -1576,51 +1837,64 @@ def get_card_image_candidates(
     limit: int = 8,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    """Return sensible image candidates for a card's arrow carousel (0 AI tokens spent on modal open)."""
+    """Return sensible bilingual context-aware image candidates for a card's carousel (0 AI tokens spent)."""
     card = db.get_card(card_id)
     if card is None:
         raise KeyError("Kart bulunamadı.")
 
-    search_q = (query or "").strip()
-    extra_qs: list[str] = []
+    manual_q = (query or "").strip()
+    cached_qs: list[str] = []
 
-    if not search_q:
+    if not manual_q:
         # Reuse cached AI image_queries if this card was previously enriched (0 tokens)
         tgt = (db.get_setting("target_lang", "tr") or "tr").lower().strip()[:2]
         cache_key = _enrichment_cache_key(card["word"], card.get("sentence") or "", "en", tgt)
         cached = db.get_enrichment_cache(cache_key)
         if cached and isinstance(cached.get("payload"), dict):
-            c_qs = [str(x).strip() for x in (cached["payload"].get("image_queries") or []) if str(x).strip()]
-            if c_qs:
-                search_q = c_qs[0]
-                extra_qs = c_qs[1:3]
-        if not search_q:
-            search_q = card["word"]
+            cached_qs = [str(x).strip() for x in (cached["payload"].get("image_queries") or []) if str(x).strip()]
 
-    combined: list[dict[str, str]] = []
-    seen: set[str] = set()
-
-    cur_url = (card.get("image_url") or "").strip()
-    if cur_url:
-        seen.add(cur_url)
-        combined.append(
-            {
-                "url": cur_url,
-                "title": "Mevcut Görsel",
-                "source": "ai" if cur_url.startswith("/api/card-images/") else "current",
-            }
+    own_client = client is None
+    http = client or httpx.Client(timeout=8.0, follow_redirects=True, headers={"User-Agent": USER_AGENT})
+    try:
+        built_qs = build_contextual_image_queries(
+            word=card["word"],
+            sentence=card.get("sentence") or "",
+            meaning=card.get("meaning") or "",
+            lang="en",
+            manual_query=manual_q,
+            cached_queries=cached_qs,
+            http=http,
         )
+        search_q = built_qs[0] if built_qs else (manual_q or card["word"])
+        extra_qs = built_qs[1:] if len(built_qs) > 1 else []
 
-    for local_img in list_local_card_images(card["word"]):
-        if local_img["url"] not in seen:
-            seen.add(local_img["url"])
-            combined.append(local_img)
+        combined: list[dict[str, str]] = []
+        seen: set[str] = set()
 
-    web_imgs = search_images(search_q, extra_queries=extra_qs, limit=limit, client=client)
-    for img in web_imgs:
-        if img["url"] not in seen:
-            seen.add(img["url"])
-            combined.append(img)
+        cur_url = (card.get("image_url") or "").strip()
+        if cur_url:
+            seen.add(cur_url)
+            combined.append(
+                {
+                    "url": cur_url,
+                    "title": "Mevcut Görsel",
+                    "source": "ai" if cur_url.startswith("/api/card-images/") else "current",
+                }
+            )
+
+        for local_img in list_local_card_images(card["word"]):
+            if local_img["url"] not in seen:
+                seen.add(local_img["url"])
+                combined.append(local_img)
+
+        web_imgs = search_images(search_q, extra_queries=extra_qs, limit=limit, client=http)
+        for img in web_imgs:
+            if img["url"] not in seen:
+                seen.add(img["url"])
+                combined.append(img)
+    finally:
+        if own_client:
+            http.close()
 
     ai_cfg = get_ai_config()
     return {

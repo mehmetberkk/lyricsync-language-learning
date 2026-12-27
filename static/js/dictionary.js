@@ -176,8 +176,14 @@ export class WordPopover {
       if (this.isOpen()) this._reposition();
     });
 
-    // Fetch candidate preview images in parallel (non-blocking)
-    apiFetch(`/api/enrichment/images?q=${encodeURIComponent(cleaned)}&limit=6`)
+    // Fetch context-aware candidate preview images in parallel (using lyric sentence right away)
+    const initialImgQs = new URLSearchParams({
+      q: cleaned,
+      sentence: this.currentSentence || "",
+      lang: this.currentLang || "en",
+      limit: "6",
+    });
+    apiFetch(`/api/enrichment/images?${initialImgQs.toString()}`)
       .then((imgData) => {
         if (seq !== this.openSeq || this.currentWord !== cleaned) return;
         const fetched = Array.isArray(imgData?.images) ? imgData.images : [];
@@ -216,6 +222,28 @@ export class WordPopover {
         transEl.classList.remove("hidden");
         if (!meaningInput.value.trim()) {
           meaningInput.value = data.translation;
+        }
+        // Refine preview images with Turkish/target meaning + lyric sentence if user hasn't picked one yet
+        if (!this.hasCustomImage) {
+          const ctxImgQs = new URLSearchParams({
+            q: cleaned,
+            sentence: this.currentSentence || "",
+            meaning: data.translation,
+            lang: this.currentLang || "en",
+            limit: "6",
+          });
+          apiFetch(`/api/enrichment/images?${ctxImgQs.toString()}`)
+            .then((imgData) => {
+              if (seq !== this.openSeq || this.currentWord !== cleaned || this.hasCustomImage) return;
+              const fetched = Array.isArray(imgData?.images) ? imgData.images : [];
+              if (fetched.length) {
+                this._mergeImages(fetched, { keepCurrentFirst: false });
+                window.requestAnimationFrame(() => {
+                  if (this.isOpen()) this._reposition();
+                });
+              }
+            })
+            .catch(() => {});
         }
       }
 
@@ -399,6 +427,33 @@ export class WordPopover {
         preview.classList.remove("hidden");
       }
 
+      // Refresh preview images with AI-derived visual query + contextual meaning unless user already picked a custom/AI image
+      if (!this.hasCustomImage) {
+        const bestQuery =
+          (Array.isArray(res.image_queries) && res.image_queries[0]) || res.image_query || wordAtStart;
+        const aiImgQs = new URLSearchParams({
+          q: bestQuery,
+          sentence: bestQuery === wordAtStart ? this.currentSentence || "" : "",
+          meaning: res.meaning || "",
+          lang: this.currentLang || "en",
+          limit: "6",
+        });
+        apiFetch(`/api/enrichment/images?${aiImgQs.toString()}`)
+          .then((imgData) => {
+            if (seq !== this.openSeq || !this.isOpen() || this.currentWord !== wordAtStart || this.hasCustomImage) {
+              return;
+            }
+            const fetched = Array.isArray(imgData?.images) ? imgData.images : [];
+            if (fetched.length) {
+              this._mergeImages(fetched, { keepCurrentFirst: false });
+              window.requestAnimationFrame(() => {
+                if (this.isOpen()) this._reposition();
+              });
+            }
+          })
+          .catch(() => {});
+      }
+
       showToast(`${provLabel} hazır! Kaydet'e basarak karta ekleyebilirsin.`, "success", 3200);
       window.requestAnimationFrame(() => {
         if (this.isOpen()) this._reposition();
@@ -504,7 +559,13 @@ export class WordPopover {
 
   hide() {
     this.openSeq += 1;
-    if (this.el) this.el.classList.add("hidden");
+    if (this.el) {
+      const focused = document.activeElement;
+      if (focused && this.el.contains(focused) && typeof focused.blur === "function") {
+        focused.blur();
+      }
+      this.el.classList.add("hidden");
+    }
     this.anchorEl = null;
   }
 

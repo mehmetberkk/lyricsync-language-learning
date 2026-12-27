@@ -780,8 +780,20 @@ def enrich_word_preview(
 
 
 @app.get("/api/enrichment/images")
-def search_word_images(q: str = Query(..., min_length=1), limit: int = Query(6, ge=1, le=12)):
-    return {"images": enrichment_service.search_images(q, limit=limit)}
+def search_word_images(
+    q: str = Query(..., min_length=1),
+    sentence: str = "",
+    meaning: str = "",
+    lang: str = "en",
+    limit: int = Query(6, ge=1, le=12),
+):
+    return enrichment_service.search_contextual_images(
+        q,
+        sentence=sentence,
+        meaning=meaning,
+        lang=lang,
+        limit=limit,
+    )
 
 
 @app.post("/api/enrichment/images/generate")
