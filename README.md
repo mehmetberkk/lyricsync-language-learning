@@ -27,8 +27,8 @@ Bilgisayarında Python yoksa indirip kur:
   3. İnen `.zip` dosyasına sağ tıkla → **`Tümünü Ayıkla...` (Extract All)** diyerek bir klasöre çıkar (ör. Masaüstü veya Belgeler).
 - **Alternatif (Git kullananlar için):**
   ```powershell
-  git clone https://github.com/mehmetberkk/spotify-for-language-learn.git
-  cd spotify-for-language-learn
+  git clone https://github.com/mehmetberkk/lyricsync-language-learning.git
+  cd lyricsync-language-learning
   ```
 
 #### Adım 3: Logolu Uygulamaya Çift Tıkla ve Başlat!
@@ -49,7 +49,7 @@ LyricSync Studio.exe
 Mac’inde Python 3 yoksa [python.org/downloads](https://www.python.org/downloads/) adresinden macOS kurulum dosyasını indirip kur (veya Homebrew varsa Terminal’de `brew install python`).
 
 #### Adım 2: Uygulamayı İndir
-- GitHub’da yeşil **`<> Code`** → **`Download ZIP`** indir ve ZIP’e çift tıklayarak klasörü aç (veya `git clone https://github.com/mehmetberkk/spotify-for-language-learn.git`).
+- GitHub’da yeşil **`<> Code`** → **`Download ZIP`** indir ve ZIP’e çift tıklayarak klasörü aç (veya `git clone https://github.com/mehmetberkk/lyricsync-language-learning.git`).
 
 #### Adım 3: Başlat!
 1. **Terminal** uygulamasını aç, `cd ` yazıp indirdiğin klasörü Terminal penceresinin içine sürükleyip **Enter**’a bas.
