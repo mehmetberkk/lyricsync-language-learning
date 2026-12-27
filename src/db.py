@@ -21,6 +21,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "playback_speed": "1",
     "spotify_client_id": "",
     "gemini_api_key": "",
+    "ai_provider": "auto",
+    "ai_api_key": "",
+    "ai_model": "",
+    "ai_base_url": "",
     "ai_auto_image": "false",
     "ai_auto_text": "auto",
 }

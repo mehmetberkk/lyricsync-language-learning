@@ -527,7 +527,10 @@ export class PlaylistsView {
             method: "POST",
             body: { overwrite_meaning: true },
           });
-          const label = res.provider === "gemini" ? "Gemini AI (şarkı bağlamı)" : "Zengin Sözlük";
+          const label =
+            res.provider && res.provider !== "free" && res.provider !== "cache"
+              ? `${res.provider_label || "Yapay Zeka"} (şarkı bağlamı)`
+              : "Zengin Sözlük";
           showToast(`Kart ${label} ile güncellendi!`, "success");
           await this.selectPlaylist(this.selectedPlaylistId);
           if (this.onDecksChanged) this.onDecksChanged();

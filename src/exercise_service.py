@@ -14,17 +14,21 @@ def seed_curated_exercises() -> int:
     songs_by_id = {song["youtube_id"]: song for song in youtube_service.CURATED_SONGS}
     all_existing = db.list_exercises()
 
-    # Auto-repair any previously seeded curated rows whose YouTube video became unavailable
+    # Auto-repair any previously seeded curated rows whose YouTube video became unavailable or out-of-sync
     for ex in all_existing:
         old_vid = ex.get("youtube_id")
         if ex.get("is_curated") and old_vid in youtube_service.BROKEN_CURATED_ID_MAP:
             new_vid = youtube_service.BROKEN_CURATED_ID_MAP[old_vid]
             song = songs_by_id.get(new_vid)
+            new_dur = song.get("duration_ms", ex.get("duration_ms", 0)) if song else None
+            old_dur = int(ex.get("duration_ms") or 0)
+            reset_lrc = "" if (new_dur and abs(int(new_dur) - old_dur) > 8000) else None
             db.update_exercise(
                 int(ex["id"]),
                 youtube_id=new_vid,
                 thumbnail_url=youtube_service.thumbnail_for(new_vid),
-                duration_ms=song.get("duration_ms", ex.get("duration_ms", 0)) if song else None,
+                duration_ms=new_dur,
+                synced_lrc=reset_lrc,
             )
 
     existing = {

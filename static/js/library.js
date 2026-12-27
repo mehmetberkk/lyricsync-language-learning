@@ -7,7 +7,22 @@
 
 import { apiFetch, escapeHtml, showToast } from "./api.js";
 
-const YT_URL_HINT = /(youtube\.com|youtu\.be|^[A-Za-z0-9_-]{11}$)/i;
+const YT_DOMAIN_RE = /(?:youtube\.com|youtu\.be)/i;
+const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+/**
+ * Distinguish real YouTube URLs / video IDs from ordinary 11-letter search words
+ * like "starburster", "radioactive", "unstoppable", "evanescence".
+ */
+function isDirectYouTubeInput(raw) {
+  const s = (raw || "").trim();
+  if (!s) return false;
+  if (YT_DOMAIN_RE.test(s)) return true;
+  if (!YT_ID_RE.test(s)) return false;
+  // Pure all-lowercase or all-uppercase alphabetic 11-char words are search terms, not video IDs.
+  if (/^[a-z]{11}$/.test(s) || /^[A-Z]{11}$/.test(s)) return false;
+  return true;
+}
 
 export class LibraryView {
   constructor({ onPlayYouTube, onPlayExercise, onPlaySpotify, onEditInStudio, onStartSpotify }) {
@@ -32,7 +47,7 @@ export class LibraryView {
       ev.preventDefault();
       const val = document.getElementById("yt-search-input")?.value.trim() || "";
       if (!val) return;
-      if (YT_URL_HINT.test(val)) {
+      if (isDirectYouTubeInput(val)) {
         this.onPlayYouTube({ url: val });
       } else {
         this.searchYouTube(val);
@@ -282,6 +297,11 @@ export class LibraryView {
               </span>
             </div>
             <span class="song-lang-tag">${escapeHtml(item.duration_text || "")}</span>
+            ${
+              item.sync_label
+                ? `<span class="song-sync-tag tier-${escapeHtml(item.sync_tier || "standard")}">${escapeHtml(item.sync_label)}</span>`
+                : ""
+            }
           </div>
           <div class="song-body">
             <h3 class="song-title" title="${escapeHtml(item.raw_title)}">${escapeHtml(item.title)}</h3>

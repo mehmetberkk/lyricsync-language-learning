@@ -132,8 +132,11 @@ Spotify hesabını bağlarsan çalma listelerin ve Beğenilen Şarkıların uygu
 
 > Not: Spotify üzerinden uzaktan Oynat/Duraklat/Geri Sar kontrolü için Spotify hesabının Premium olması ve bilgisayarında/telefonunda Spotify uygulamasının açık olması gerekir. Ücretsiz Spotify hesapları şarkı takibini yapabilir veya şarkıları tek tıkla **YouTube’da Oyna** ile açabilir.
 
-### Gemini API Anahtarı (İsteğe Bağlı — AI Kart Zenginleştirme)
-Uygulama hiçbir API anahtarı olmadan ücretsiz sözlük + çeviri + fotoğraf aramasıyla çalışır. İstersen sağ üstteki **Ayarlar** menüsüne kendi ücretsiz/kişisel **Gemini API Key**’ini ekleyerek şarkı bağlamına özel yapay zeka açıklamaları ve kart görselleri de üretebilirsin.
+### Yapay Zeka (AI) API Anahtarı (İsteğe Bağlı — AI Kart Zenginleştirme)
+Uygulama hiçbir API anahtarı olmadan ücretsiz sözlük + çeviri + fotoğraf aramasıyla çalışır. İstersen sağ üstteki **Ayarlar** menüsüne **istediğin yapay zeka sağlayıcısının API anahtarını** ekleyerek şarkı bağlamına özel açıklamalar, örnek cümleler ve (destekleyen sağlayıcılarda) kart görselleri üretebilirsin:
+- **Otomatik Algılama:** Anahtarını yapıştırdığında sağlayıcı (`AIza...`, `sk-...`, `sk-ant-...`, `sk-or-...`, `gsk_...`, `xai-...`) otomatik algılanır.
+- **Desteklenen Sağlayıcılar:** Google Gemini, OpenAI (ChatGPT), Anthropic (Claude), OpenRouter, Groq, DeepSeek, xAI (Grok), Mistral AI ve **Özel / OpenAI-Uyumlu** uç noktalar (Ollama, LM Studio, Together, vb.).
+- İsteğe bağlı özel model adı girebilir ve kaydetmeden önce **Test Et** düğmesiyle bağlantını doğrulayabilirsin.
 
 ---
 

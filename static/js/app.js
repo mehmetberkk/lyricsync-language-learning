@@ -22,6 +22,9 @@ class LyricSyncApp {
       strict_accents: "false",
       playback_speed: "1",
       spotify_client_id: "",
+      ai_provider: "auto",
+      ai_model: "",
+      ai_base_url: "",
       ai_auto_image: "false",
       ai_auto_text: "auto",
     };
@@ -304,6 +307,50 @@ class LyricSyncApp {
     document.getElementById("yt-find-alt-btn")?.addEventListener("click", async () => {
       await this._findAndLoadYouTubeAlternative({ auto: false });
     });
+
+    // Duration mismatch -> one-click studio-duration YouTube video swap
+    document.getElementById("btn-sync-find-studio")?.addEventListener("click", async () => {
+      await this._findSyncedStudioVideo();
+    });
+  }
+
+  async _findSyncedStudioVideo() {
+    const tr = this.game?.track;
+    if (!tr || this.autoRescueInFlight) return;
+    const currentId = this.player.currentVideoId || tr.youtubeId;
+    if (currentId) this.failedYouTubeIds.add(currentId);
+    const targetDur = Number(tr.lrcDurationMs || 0);
+
+    this.autoRescueInFlight = true;
+    const btn = document.getElementById("btn-sync-find-studio");
+    if (btn) btn.disabled = true;
+    showToast("Sözlerle aynı sürede stüdyo/audio YouTube videosu aranıyor...", "info");
+    try {
+      const qs = new URLSearchParams({
+        artist: tr.artist || "",
+        title: tr.title || "",
+        duration_ms: String(targetDur || 0),
+        exclude: Array.from(this.failedYouTubeIds).join(","),
+      });
+      const res = await apiFetch(`/api/youtube/match?${qs.toString()}`);
+      if (res.status !== "ok" || !res.video?.youtube_id) {
+        showToast(res.message || "Stüdyo süresine uygun alternatif video bulunamadı.", "error");
+        return;
+      }
+      const vid = res.video;
+      tr.youtubeId = vid.youtube_id;
+      tr.trackKey = `yt:${vid.youtube_id}`;
+      tr.durationMs = Number(vid.duration_ms || targetDur || tr.durationMs || 0);
+      this.game.resetSyncOffset({ silent: true });
+      this.game.hideSyncMismatchBanner();
+      this.player.loadYouTube(vid.youtube_id, { autoplay: true });
+      showToast(`Senkron stüdyo videosu yüklendi: ${vid.raw_title || vid.title} (${vid.duration_text})`, "success", 4200);
+    } catch (err) {
+      showToast(err.message || "Stüdyo videosu aranamadı.", "error");
+    } finally {
+      this.autoRescueInFlight = false;
+      if (btn) btn.disabled = false;
+    }
   }
 
   async _handleYouTubeError(code) {
@@ -334,6 +381,7 @@ class LyricSyncApp {
       const qs = new URLSearchParams({
         artist: this.game.track.artist || "",
         title: this.game.track.title || "",
+        duration_ms: String(this.game.track.lrcDurationMs || this.game.track.durationMs || 0),
         exclude: Array.from(this.failedYouTubeIds).join(","),
       });
       const res = await apiFetch(`/api/youtube/alternative?${qs.toString()}`);
@@ -401,17 +449,83 @@ class LyricSyncApp {
 
   /* ---------------- Spotify Auth & Settings Modal ---------------- */
 
+  _detectProviderHint(key) {
+    const k = (key || "").trim();
+    if (!k) return "";
+    if (k.startsWith("AIza")) return "Google Gemini";
+    if (k.startsWith("sk-ant-")) return "Anthropic (Claude)";
+    if (k.startsWith("sk-or-")) return "OpenRouter";
+    if (k.startsWith("gsk_")) return "Groq";
+    if (k.startsWith("xai-")) return "xAI (Grok)";
+    if (k.startsWith("sk-")) return "OpenAI (ChatGPT)";
+    return "OpenAI Uyumlu";
+  }
+
+  _syncAiSettingsFields() {
+    const providerSel = document.getElementById("set-ai-provider");
+    const modelInput = document.getElementById("set-ai-model");
+    const keyInput = document.getElementById("set-ai-api-key");
+    const baseUrlField = document.getElementById("set-ai-base-url-field");
+    const statusEl = document.getElementById("set-ai-status");
+    const clearBtn = document.getElementById("set-ai-clear-btn");
+
+    const selected = providerSel?.value || "auto";
+    const providers = Array.isArray(this.settings.ai_providers) ? this.settings.ai_providers : [];
+    const meta = providers.find((p) => p.id === selected);
+
+    if (baseUrlField) {
+      baseUrlField.classList.toggle("hidden", selected !== "custom");
+    }
+    if (modelInput) {
+      modelInput.placeholder = meta?.default_model
+        ? `Varsayılan: ${meta.default_model}`
+        : selected === "custom"
+        ? "Örn. llama3.1 veya mistral"
+        : "Varsayılan model otomatik seçilir";
+    }
+    if (keyInput) {
+      keyInput.placeholder =
+        meta?.placeholder ||
+        "AIza... / sk-... / sk-ant-... / sk-or-... / gsk_... (boşsa ücretsiz mod)";
+    }
+    if (clearBtn) {
+      clearBtn.classList.toggle("hidden", !(this.settings.has_ai_key || this.settings.has_gemini_key));
+    }
+
+    if (statusEl) {
+      const typedKey = keyInput?.value.trim() || "";
+      if (typedKey) {
+        if (selected === "auto") {
+          const hint = this._detectProviderHint(typedKey);
+          statusEl.textContent = `Algılanan sağlayıcı: ${hint} — Kaydet'e veya Test Et'e basabilirsiniz.`;
+        } else {
+          statusEl.textContent = `Yeni ${meta?.label || selected} anahtarı girildi — Kaydet'e veya Test Et'e basabilirsiniz.`;
+        }
+      } else if (this.settings.has_ai_key || this.settings.has_gemini_key) {
+        const activeLabel = this.settings.ai_provider_label || "Yapay Zeka";
+        const imgNote = this.settings.ai_supports_image
+          ? "metin + görsel üretimi destekli"
+          : "sadece metin destekli (görseller ücretsiz web aramasından)";
+        statusEl.textContent = `Durum: ${activeLabel} aktif (${imgNote}). Yeni anahtar girerek güncelleyebilirsiniz.`;
+      } else {
+        statusEl.textContent =
+          "Durum: Ücretsiz sözlük + Openverse görsel modu aktif (istediğiniz herhangi bir AI API anahtarını ekleyebilirsiniz).";
+      }
+    }
+  }
+
   _bindSettingsModal() {
     const modal = document.getElementById("settings-modal");
     const openModal = () => {
       document.getElementById("set-spotify-client-id").value = this.settings.spotify_client_id || "";
-      document.getElementById("set-gemini-api-key").value = "";
-      const gemStatus = document.getElementById("set-gemini-status");
-      if (gemStatus) {
-        gemStatus.textContent = this.settings.has_gemini_key
-          ? "Durum: Gemini AI API anahtarı kayıtlı ve aktif (yeni anahtar girerek güncelleyebilirsiniz)"
-          : "Durum: Ücretsiz sözlük + Openverse görsel modu aktif (isteğe bağlı Gemini API Key ekleyebilirsiniz)";
-      }
+      const provSel = document.getElementById("set-ai-provider");
+      if (provSel) provSel.value = this.settings.ai_provider || "auto";
+      const modelInput = document.getElementById("set-ai-model");
+      if (modelInput) modelInput.value = this.settings.ai_model || "";
+      const baseUrlInput = document.getElementById("set-ai-base-url");
+      if (baseUrlInput) baseUrlInput.value = this.settings.ai_base_url || "";
+      const keyInput = document.getElementById("set-ai-api-key");
+      if (keyInput) keyInput.value = "";
       document.getElementById("set-target-lang").value = this.settings.target_lang || "tr";
       document.getElementById("set-strict-accents").value = this.settings.strict_accents || "false";
       const aiImgEl = document.getElementById("set-ai-auto-image");
@@ -419,6 +533,7 @@ class LyricSyncApp {
       const aiTextEl = document.getElementById("set-ai-auto-text");
       if (aiTextEl) aiTextEl.value = this.settings.ai_auto_text || "auto";
       document.getElementById("settings-spotify-logout")?.classList.toggle("hidden", !this.spotifyConnected);
+      this._syncAiSettingsFields();
       modal?.classList.remove("hidden");
     };
     const closeModal = () => modal?.classList.add("hidden");
@@ -426,6 +541,43 @@ class LyricSyncApp {
     document.getElementById("open-settings-btn")?.addEventListener("click", openModal);
     document.getElementById("close-settings-btn")?.addEventListener("click", closeModal);
     document.getElementById("settings-cancel-btn")?.addEventListener("click", closeModal);
+    document.getElementById("set-ai-provider")?.addEventListener("change", () => this._syncAiSettingsFields());
+    document.getElementById("set-ai-api-key")?.addEventListener("input", () => this._syncAiSettingsFields());
+
+    document.getElementById("set-ai-test-btn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("set-ai-test-btn");
+      if (!btn || btn.disabled) return;
+      const prevText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Test ediliyor...";
+      try {
+        const res = await apiFetch("/api/settings/test-ai", {
+          method: "POST",
+          body: {
+            ai_provider: document.getElementById("set-ai-provider")?.value || "auto",
+            ai_api_key: document.getElementById("set-ai-api-key")?.value.trim() || "",
+            ai_model: document.getElementById("set-ai-model")?.value.trim() || "",
+            ai_base_url: document.getElementById("set-ai-base-url")?.value.trim() || "",
+          },
+        });
+        const statusEl = document.getElementById("set-ai-status");
+        if (statusEl && res.message) statusEl.textContent = res.message;
+        showToast(res.message || "Bağlantı testi tamamlandı.", res.status === "ok" ? "success" : "error", 4500);
+      } catch (err) {
+        showToast(err.message || "Bağlantı testi başarısız.", "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prevText;
+      }
+    });
+
+    document.getElementById("set-ai-clear-btn")?.addEventListener("click", async () => {
+      await this._saveSettings({ clear_ai_key: true });
+      const keyInput = document.getElementById("set-ai-api-key");
+      if (keyInput) keyInput.value = "";
+      this._syncAiSettingsFields();
+      showToast("AI API anahtarı kaldırıldı. Ücretsiz sözlük modu aktif.", "info");
+    });
 
     document.getElementById("settings-form")?.addEventListener("submit", async (ev) => {
       ev.preventDefault();
@@ -435,13 +587,16 @@ class LyricSyncApp {
       try {
         const patch = {
           spotify_client_id: document.getElementById("set-spotify-client-id").value.trim(),
+          ai_provider: document.getElementById("set-ai-provider")?.value || "auto",
+          ai_model: document.getElementById("set-ai-model")?.value.trim() || "",
+          ai_base_url: document.getElementById("set-ai-base-url")?.value.trim() || "",
           target_lang: document.getElementById("set-target-lang").value,
           strict_accents: document.getElementById("set-strict-accents").value,
           ai_auto_image: document.getElementById("set-ai-auto-image")?.value || "false",
           ai_auto_text: document.getElementById("set-ai-auto-text")?.value || "auto",
         };
-        const gemKey = document.getElementById("set-gemini-api-key")?.value.trim() || "";
-        if (gemKey) patch.gemini_api_key = gemKey;
+        const aiKey = document.getElementById("set-ai-api-key")?.value.trim() || "";
+        if (aiKey) patch.ai_api_key = aiKey;
         await this._saveSettings(patch);
         await this._loadAuthStatus();
         closeModal();
@@ -549,6 +704,8 @@ class LyricSyncApp {
           language: data.language || "en",
           genre: data.genre || "Pop",
           durationMs: data.duration_ms || durationMs,
+          lrcDurationMs: data.lrc_duration_ms || 0,
+          syncWarning: data.sync_warning || "",
           syncedLrc: data.synced_lrc || "",
           lyricsMessage: data.lyrics_message,
         },
@@ -735,20 +892,24 @@ class LyricSyncApp {
   }
 
   async playSpotifyTrackViaYouTube({ track, playlistId }) {
-    showToast(`"${track.artist} - ${track.title}" YouTube'da aranıyor...`, "info");
+    showToast(`"${track.artist} - ${track.title}" için stüdyo senkronlu YouTube videosu aranıyor...`, "info");
     try {
-      const q = `${track.artist} ${track.title} lyrics`;
-      const res = await apiFetch(`/api/youtube/search?q=${encodeURIComponent(q)}&limit=5`);
-      const first = (res.results || [])[0];
-      if (!first) {
-        showToast("YouTube eşleşmesi bulunamadı.", "error");
+      const qs = new URLSearchParams({
+        artist: track.artist || "",
+        title: track.title || "",
+        duration_ms: String(track.duration_ms || 0),
+      });
+      const res = await apiFetch(`/api/youtube/match?${qs.toString()}`);
+      const best = res.status === "ok" ? res.video : null;
+      if (!best?.youtube_id) {
+        showToast(res.message || "Uygun YouTube eşleşmesi bulunamadı.", "error");
         return;
       }
       await this.playYouTube({
-        url: first.youtube_id,
+        url: best.youtube_id,
         artist: track.artist,
         title: track.title,
-        durationMs: track.duration_ms || first.duration_ms || 0,
+        durationMs: best.duration_ms || track.duration_ms || 0,
         spotifyTrackId: track.track_id,
         spotifyPlaylistId: playlistId || null,
       });

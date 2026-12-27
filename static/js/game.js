@@ -66,9 +66,124 @@ export class GameEngine {
     this.notifiedWordsInSong = new Set();
     this.encounterHideTimer = null;
 
+    // Live lyrics sync offset (effectivePosMs = mediaPosMs + lyricsOffsetMs)
+    this.lyricsOffsetMs = 0;
+    this.syncMismatchDismissed = false;
+
     this._bindControls();
     this._bindKeyboard();
     this._startSyncLoop();
+  }
+
+  _offsetStorageKey() {
+    return this.track?.trackKey ? `lyricsync_offset:${this.track.trackKey}` : "";
+  }
+
+  _loadSavedOffset() {
+    let saved = 0;
+    try {
+      const key = this._offsetStorageKey();
+      if (key) {
+        const raw = window.localStorage.getItem(key);
+        if (raw !== null && raw !== "") {
+          const parsed = Number(raw);
+          if (Number.isFinite(parsed) && Math.abs(parsed) <= 300000) {
+            saved = Math.round(parsed);
+          }
+        }
+      }
+    } catch (_e) {}
+    this.lyricsOffsetMs = saved;
+    this._renderSyncOffset();
+  }
+
+  _persistOffset() {
+    try {
+      const key = this._offsetStorageKey();
+      if (!key) return;
+      if (this.lyricsOffsetMs === 0) {
+        window.localStorage.removeItem(key);
+      } else {
+        window.localStorage.setItem(key, String(this.lyricsOffsetMs));
+      }
+    } catch (_e) {}
+  }
+
+  _renderSyncOffset() {
+    const el = document.getElementById("sync-offset-value");
+    if (!el) return;
+    const sec = this.lyricsOffsetMs / 1000;
+    const formatted = `${sec > 0 ? "+" : ""}${sec.toFixed(1)} sn`;
+    el.textContent = formatted;
+    el.classList.toggle("is-shifted", this.lyricsOffsetMs !== 0);
+  }
+
+  adjustSyncOffset(deltaMs) {
+    if (!this.track) return;
+    this.lyricsOffsetMs = Math.max(-300000, Math.min(300000, Math.round(this.lyricsOffsetMs + deltaMs)));
+    this._persistOffset();
+    this._renderSyncOffset();
+    this._resyncActiveLineAfterOffset();
+  }
+
+  resetSyncOffset({ silent = false } = {}) {
+    this.lyricsOffsetMs = 0;
+    this._persistOffset();
+    this._renderSyncOffset();
+    if (!silent) {
+      this._resyncActiveLineAfterOffset();
+      showToast("Senkron kaydırma sıfırlandı.", "info", 2000);
+    }
+  }
+
+  snapSyncToActiveLine() {
+    if (!this.track || !this.lines.length) return;
+    const idx = Math.max(0, Math.min(this.activeLineIdx, this.lines.length - 1));
+    const line = this.lines[idx];
+    if (!line) return;
+    const rawPos = this.player.getPositionMs();
+    this.lyricsOffsetMs = Math.max(-300000, Math.min(300000, Math.round(line.start_ms - rawPos)));
+    this._persistOffset();
+    this._renderSyncOffset();
+    this.pausedByApp = false;
+    this.waitingLineIdx = -1;
+    this.bypassAutoPauseLineIdx = -1;
+    this.repeatLeadIn = null;
+    this._hideWaitingPill();
+    this._highlightActiveLine(idx, false);
+    const sec = (this.lyricsOffsetMs / 1000).toFixed(1);
+    showToast(`Sözler şu anki satıra eşitlendi (${this.lyricsOffsetMs > 0 ? `+${sec}` : sec} sn).`, "success", 2800);
+  }
+
+  _resyncActiveLineAfterOffset() {
+    if (!this.lines.length || this.pausedByApp) return;
+    const effPos = this.getEffectivePositionMs();
+    const idx = findLineIndex(this.lines, effPos);
+    if (idx !== -1 && idx !== this.activeLineIdx) {
+      this.activeLineIdx = idx;
+      this.bypassAutoPauseLineIdx = -1;
+      this._highlightActiveLine(idx, false);
+      if (this.getSettings().mode !== "karaoke") {
+        this._selectFirstUnfinishedBlank(idx);
+        this._renderChoicePanel();
+      }
+    }
+  }
+
+  getEffectivePositionMs() {
+    return Math.max(0, this.player.getPositionMs() + this.lyricsOffsetMs);
+  }
+
+  showSyncMismatchBanner(message) {
+    const banner = document.getElementById("sync-mismatch-banner");
+    const textEl = document.getElementById("sync-mismatch-text");
+    if (!banner || !textEl || !message || this.syncMismatchDismissed) return;
+    textEl.textContent = message;
+    banner.classList.remove("hidden");
+  }
+
+  hideSyncMismatchBanner() {
+    document.getElementById("sync-mismatch-banner")?.classList.add("hidden");
   }
 
   async refreshSavedWords() {
@@ -183,7 +298,8 @@ export class GameEngine {
       this._renderChoicePanel();
     }
 
-    let res = await this.player.seek(targetLine.start_ms, { ensurePlaying });
+    const mediaTargetMs = Math.max(0, Math.round(targetLine.start_ms - this.lyricsOffsetMs));
+    let res = await this.player.seek(mediaTargetMs, { ensurePlaying });
     if (
       res &&
       res.status !== "ok" &&
@@ -193,7 +309,7 @@ export class GameEngine {
     ) {
       res = await this.player.play({
         trackUri: `spotify:track:${this.track.spotifyTrackId}`,
-        positionMs: targetLine.start_ms,
+        positionMs: mediaTargetMs,
       });
     }
     if (res && res.status !== "ok" && res.message) {
@@ -220,6 +336,20 @@ export class GameEngine {
       document.getElementById("saved-encounter-bar")?.classList.add("hidden");
     });
 
+    // Live sync offset controls
+    document.querySelectorAll("[data-sync-delta]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const delta = Number(btn.dataset.syncDelta || 0);
+        if (delta) this.adjustSyncOffset(delta);
+      });
+    });
+    document.getElementById("btn-sync-snap")?.addEventListener("click", () => this.snapSyncToActiveLine());
+    document.getElementById("btn-sync-reset")?.addEventListener("click", () => this.resetSyncOffset());
+    document.getElementById("btn-sync-mismatch-dismiss")?.addEventListener("click", () => {
+      this.syncMismatchDismissed = true;
+      this.hideSyncMismatchBanner();
+    });
+
     document.getElementById("btn-rewind-5")?.addEventListener("click", async () => {
       const pos = Math.max(0, this.player.getPositionMs() - 5000);
       this.pausedByApp = false;
@@ -227,7 +357,7 @@ export class GameEngine {
       this.bypassAutoPauseLineIdx = -1;
       this.repeatLeadIn = null;
       this._hideWaitingPill();
-      const idx = findLineIndex(this.lines, pos);
+      const idx = findLineIndex(this.lines, Math.max(0, pos + this.lyricsOffsetMs));
       if (idx >= 0) {
         this.activeLineIdx = idx;
         this._highlightActiveLine(idx, false);
@@ -259,7 +389,7 @@ export class GameEngine {
         this.bypassAutoPauseLineIdx = -1;
         this.repeatLeadIn = null;
         this._hideWaitingPill();
-        const idx = findLineIndex(this.lines, target);
+        const idx = findLineIndex(this.lines, Math.max(0, target + this.lyricsOffsetMs));
         if (idx >= 0) {
           this.activeLineIdx = idx;
           this._highlightActiveLine(idx, false);
@@ -323,6 +453,13 @@ export class GameEngine {
         return;
       }
 
+      // Alt+Left / Alt+Right -> quick +/-0.25s lyrics sync nudge
+      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) {
+        ev.preventDefault();
+        this.adjustSyncOffset(ev.key === "ArrowRight" ? 250 : -250);
+        return;
+      }
+
       if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
 
       // Space -> Toggle Play / Pause for both YouTube and Spotify
@@ -378,12 +515,20 @@ export class GameEngine {
       language: trackInfo.language || "en",
       genre: trackInfo.genre || "Pop",
       durationMs: Number(trackInfo.durationMs || 0),
+      lrcDurationMs: Number(trackInfo.lrcDurationMs || 0),
+      syncWarning: trackInfo.syncWarning || "",
       syncedLrc: trackInfo.syncedLrc || "",
     };
 
     document.getElementById("current-track-title").textContent = this.track.title;
     document.getElementById("current-track-artist").textContent = this.track.artist;
     this.lines = lines || [];
+    this.syncMismatchDismissed = false;
+    this._loadSavedOffset();
+    this.hideSyncMismatchBanner();
+    if (this.track.source === "youtube" && this.track.syncWarning) {
+      this.showSyncMismatchBanner(this.track.syncWarning);
+    }
 
     if (!this.lines.length) {
       this.prepared = [];
@@ -469,21 +614,41 @@ export class GameEngine {
 
       if (!this.track) return;
 
-      const posMs = this.player.getPositionMs();
+      const rawPosMs = this.player.getPositionMs();
+      const posMs = Math.max(0, rawPosMs + this.lyricsOffsetMs);
       const durMs = this.player.getDurationMs() || this.track.durationMs || 0;
 
       // Update timeline UI
       if (!this.seekingByUser) {
-        document.getElementById("time-current").textContent = formatTime(posMs);
+        document.getElementById("time-current").textContent = formatTime(rawPosMs);
         document.getElementById("time-duration").textContent = formatTime(durMs);
         const slider = document.getElementById("media-seek-slider");
         if (slider && durMs > 0) {
-          slider.value = String(Math.min(1000, Math.round((posMs / durMs) * 1000)));
+          slider.value = String(Math.min(1000, Math.round((rawPosMs / durMs) * 1000)));
         }
       }
       this._updatePlayPauseLabel();
 
       if (!this.lines.length || !this.prepared.length) return;
+
+      // Live duration-mismatch check once YouTube player reports actual video duration
+      if (
+        this.track.source === "youtube" &&
+        !this.syncMismatchDismissed &&
+        !this.track.syncWarning &&
+        durMs > 0
+      ) {
+        const lrcDurMs =
+          this.track.lrcDurationMs ||
+          (this.lines.length ? Number(this.lines[this.lines.length - 1].end_ms || 0) : 0);
+        if (lrcDurMs > 0 && Math.abs(durMs - lrcDurMs) > 8000) {
+          const diffS = Math.round(Math.abs(durMs - lrcDurMs) / 1000);
+          const dir = durMs > lrcDurMs ? "daha uzun (klip introsu/outrosu olabilir)" : "daha kısa (kısaltılmış klip olabilir)";
+          const msg = `Video süresi (${formatTime(durMs)}) şarkı sözü süresinden (${formatTime(lrcDurMs)}) ${diffS} sn ${dir}. Stüdyo videosuna geçebilir veya senkron kaydırmayı kullanabilirsiniz.`;
+          this.track.syncWarning = msg;
+          this.showSyncMismatchBanner(msg);
+        }
+      }
 
       const settings = this.getSettings();
       const isKaraoke = settings.mode === "karaoke";
@@ -754,7 +919,8 @@ export class GameEngine {
       this._selectFirstUnfinishedBlank(idx);
       this._renderChoicePanel();
     }
-    this.player.seek(targetMs, { ensurePlaying: true });
+    const mediaTargetMs = Math.max(0, Math.round(targetMs - this.lyricsOffsetMs));
+    this.player.seek(mediaTargetMs, { ensurePlaying: true });
   }
 
   async captureActiveWord() {

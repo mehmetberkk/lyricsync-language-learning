@@ -1,6 +1,6 @@
 """Rich flashcard enrichment:
-- Context-aware Gemini AI (song lyric meaning, lyric sentence translation, everyday examples, visual prompts)
-- Nano Banana 2 Lite (gemini-3.1-flash-lite-image) bespoke visual generation cached locally
+- Multi-provider context-aware AI (Gemini, OpenAI, Anthropic Claude, OpenRouter, Groq, DeepSeek, xAI, Mistral, or Custom OpenAI-compatible / Ollama)
+- Bespoke AI visual generation (Gemini, OpenAI, xAI, or OpenAI-compatible image endpoint) cached locally
 - Smart multi-source photographic image search (Openverse + Wikimedia Commons bitmap + Wikipedia filtered)
 - Free multi-source dictionary & translation fallback (always translating the song lyric sentence too)
 """
@@ -26,8 +26,8 @@ CARD_IMAGES_DIR = BASE_DIR / "data" / "card_images"
 
 GEMINI_MODELS = (
     "gemini-flash-latest",
-    "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
 )
 GEMINI_IMAGE_MODELS = (
     "gemini-3.1-flash-lite-image",
@@ -36,6 +36,111 @@ GEMINI_IMAGE_MODELS = (
 GEMINI_ENDPOINT = (
     f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODELS[0]}:generateContent"
 )
+
+AI_PROVIDERS: dict[str, dict[str, Any]] = {
+    "gemini": {
+        "id": "gemini",
+        "label": "Google Gemini",
+        "style": "gemini",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta",
+        "models": GEMINI_MODELS,
+        "supports_image": True,
+        "image_models": GEMINI_IMAGE_MODELS,
+        "placeholder": "AIza...",
+        "env_var": "GEMINI_API_KEY",
+    },
+    "openai": {
+        "id": "openai",
+        "label": "OpenAI (ChatGPT)",
+        "style": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "models": ("gpt-4o-mini", "gpt-4.1-mini"),
+        "supports_image": True,
+        "image_models": ("gpt-image-1-mini", "gpt-image-1", "dall-e-3"),
+        "placeholder": "sk-proj-... veya sk-...",
+        "env_var": "OPENAI_API_KEY",
+    },
+    "anthropic": {
+        "id": "anthropic",
+        "label": "Anthropic (Claude)",
+        "style": "anthropic",
+        "base_url": "https://api.anthropic.com/v1",
+        "models": ("claude-haiku-4-5-20251001", "claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"),
+        "supports_image": False,
+        "image_models": (),
+        "placeholder": "sk-ant-...",
+        "env_var": "ANTHROPIC_API_KEY",
+    },
+    "openrouter": {
+        "id": "openrouter",
+        "label": "OpenRouter",
+        "style": "openai",
+        "base_url": "https://openrouter.ai/api/v1",
+        "models": ("google/gemini-2.5-flash", "openai/gpt-4o-mini"),
+        "supports_image": False,
+        "image_models": (),
+        "placeholder": "sk-or-v1-...",
+        "env_var": "OPENROUTER_API_KEY",
+    },
+    "groq": {
+        "id": "groq",
+        "label": "Groq",
+        "style": "openai",
+        "base_url": "https://api.groq.com/openai/v1",
+        "models": ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
+        "supports_image": False,
+        "image_models": (),
+        "placeholder": "gsk_...",
+        "env_var": "GROQ_API_KEY",
+    },
+    "deepseek": {
+        "id": "deepseek",
+        "label": "DeepSeek",
+        "style": "openai",
+        "base_url": "https://api.deepseek.com",
+        "models": ("deepseek-chat",),
+        "supports_image": False,
+        "image_models": (),
+        "placeholder": "sk-...",
+        "env_var": "DEEPSEEK_API_KEY",
+    },
+    "xai": {
+        "id": "xai",
+        "label": "xAI (Grok)",
+        "style": "openai",
+        "base_url": "https://api.x.ai/v1",
+        "models": ("grok-3-mini", "grok-2-latest"),
+        "supports_image": True,
+        "image_models": ("grok-2-image",),
+        "placeholder": "xai-...",
+        "env_var": "XAI_API_KEY",
+    },
+    "mistral": {
+        "id": "mistral",
+        "label": "Mistral AI",
+        "style": "openai",
+        "base_url": "https://api.mistral.ai/v1",
+        "models": ("mistral-small-latest",),
+        "supports_image": False,
+        "image_models": (),
+        "placeholder": "Mistral API Key...",
+        "env_var": "MISTRAL_API_KEY",
+    },
+    "custom": {
+        "id": "custom",
+        "label": "Özel / OpenAI Uyumlu (Ollama, Together, vb.)",
+        "style": "openai",
+        "base_url": "",
+        "models": ("gpt-4o-mini",),
+        "supports_image": True,
+        "image_models": ("dall-e-3",),
+        "placeholder": "API Key (yerel Ollama için boş bırakılabilir)",
+        "env_var": "AI_API_KEY",
+    },
+}
+
+VALID_AI_PROVIDERS = ("auto", *AI_PROVIDERS.keys())
+
 GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
 FREE_DICT_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/{word}"
 OPENVERSE_URL = "https://api.openverse.org/v1/images/"
@@ -45,6 +150,7 @@ USER_AGENT = "LyricSyncStudio/2.0 (https://localhost)"
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WIKI_THUMB_SIZE_RE = re.compile(r"/\d+px-")
+_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```", re.IGNORECASE)
 _BAD_IMAGE_TITLE_RE = re.compile(
     r"\b(svg|pdf|logo|icon|flag|coat of arms|emblem|seal|map|diagram|chart|graph|census|"
     r"signature|autograph|grave|cemetery|tombstone|fort|asteroid|planet|crater|mercury|"
@@ -57,21 +163,204 @@ _BAD_IMAGE_TITLE_RE = re.compile(
 _openverse_blocked_until: float = 0.0
 
 
+def list_ai_providers() -> list[dict[str, Any]]:
+    """Return UI-friendly metadata for all supported AI providers."""
+    out: list[dict[str, Any]] = [
+        {
+            "id": "auto",
+            "label": "Otomatik Algıla (API anahtarından)",
+            "default_model": "",
+            "placeholder": "AIza... / sk-... / sk-ant-... / sk-or-... / gsk_... / xai-...",
+            "supports_image": True,
+            "needs_base_url": False,
+        }
+    ]
+    for pid, meta in AI_PROVIDERS.items():
+        out.append(
+            {
+                "id": pid,
+                "label": meta["label"],
+                "default_model": meta["models"][0] if meta["models"] else "",
+                "placeholder": meta["placeholder"],
+                "supports_image": bool(meta["supports_image"]),
+                "needs_base_url": pid == "custom",
+            }
+        )
+    return out
+
+
+def detect_provider_from_key(api_key: str) -> str:
+    """Infer the AI provider from common API key prefixes."""
+    k = (api_key or "").strip()
+    if not k:
+        return ""
+    if k.startswith("AIza"):
+        return "gemini"
+    if k.startswith("sk-ant-"):
+        return "anthropic"
+    if k.startswith("sk-or-"):
+        return "openrouter"
+    if k.startswith("gsk_"):
+        return "groq"
+    if k.startswith("xai-"):
+        return "xai"
+    if k.startswith("sk-"):
+        return "openai"
+    return "openai"
+
+
+def provider_label(provider_id: str) -> str:
+    if provider_id in AI_PROVIDERS:
+        return str(AI_PROVIDERS[provider_id]["label"])
+    if provider_id == "cache":
+        return "Yerel Önbellek"
+    return "Zengin Sözlük"
+
+
+def get_ai_config(
+    *,
+    provider_override: str | None = None,
+    api_key_override: str | None = None,
+    model_override: str | None = None,
+    base_url_override: str | None = None,
+) -> dict[str, Any]:
+    """Resolve the active AI provider configuration from DB settings, legacy gemini_api_key, and env vars."""
+    raw_provider = (
+        provider_override
+        if provider_override is not None
+        else (db.get_setting("ai_provider", "auto") or "auto")
+    ).strip().lower()
+    if raw_provider not in VALID_AI_PROVIDERS:
+        raw_provider = "auto"
+
+    custom_model = (
+        model_override if model_override is not None else (db.get_setting("ai_model") or "")
+    ).strip()
+    custom_base_url = (
+        base_url_override if base_url_override is not None else (db.get_setting("ai_base_url") or "")
+    ).strip()
+
+    key = (api_key_override or "").strip()
+    used_legacy_gemini = False
+    detected_env_provider = ""
+
+    if not key:
+        key = (db.get_setting("ai_api_key") or "").strip()
+
+    if not key:
+        legacy_gem = (db.get_setting("gemini_api_key") or "").strip()
+        if legacy_gem and raw_provider in ("auto", "gemini"):
+            key = legacy_gem
+            used_legacy_gemini = True
+
+    if not key:
+        if raw_provider in AI_PROVIDERS:
+            env_name = AI_PROVIDERS[raw_provider]["env_var"]
+            key = os.environ.get(env_name, "").strip() or os.environ.get("AI_API_KEY", "").strip()
+        else:
+            generic_env = os.environ.get("AI_API_KEY", "").strip()
+            if generic_env:
+                key = generic_env
+            else:
+                for pid, meta in AI_PROVIDERS.items():
+                    if pid == "custom":
+                        continue
+                    val = os.environ.get(meta["env_var"], "").strip()
+                    if val:
+                        key = val
+                        detected_env_provider = pid
+                        break
+
+    if raw_provider == "auto":
+        if used_legacy_gemini:
+            resolved = "gemini"
+        elif detected_env_provider:
+            resolved = detected_env_provider
+        elif custom_base_url and not key:
+            resolved = "custom"
+        elif key:
+            resolved = detect_provider_from_key(key)
+        else:
+            resolved = ""
+    else:
+        resolved = raw_provider
+
+    meta = AI_PROVIDERS.get(resolved)
+    effective_base_url = custom_base_url or (str(meta["base_url"]) if meta else "")
+    is_configured = bool(key) or (resolved == "custom" and bool(effective_base_url))
+
+    if not is_configured:
+        resolved = ""
+        meta = None
+
+    return {
+        "configured_provider": raw_provider,
+        "provider": resolved,
+        "provider_label": str(meta["label"]) if meta else "",
+        "style": str(meta["style"]) if meta else "",
+        "api_key": key,
+        "model": custom_model,
+        "base_url": effective_base_url,
+        "has_key": bool(key),
+        "is_configured": is_configured,
+        "supports_image": bool(meta["supports_image"]) if meta else False,
+    }
+
+
 def get_gemini_api_key() -> str:
+    """Backwards-compatible accessor for Gemini API key."""
     saved = (db.get_setting("gemini_api_key") or "").strip()
     if saved:
         return saved
+    cfg = get_ai_config()
+    if cfg["provider"] == "gemini" and cfg["api_key"]:
+        return str(cfg["api_key"])
     return os.environ.get("GEMINI_API_KEY", "").strip()
 
 
+def has_ai_configured() -> bool:
+    return bool(get_ai_config()["is_configured"])
+
+
 def is_auto_ai_image_enabled() -> bool:
-    """Opt-in setting for automatic AI image generation (False by default to save Gemini tokens)."""
+    """Opt-in setting for automatic AI image generation (False by default to save AI tokens)."""
     return (db.get_setting("ai_auto_image", "false") or "false").strip().lower() in ("true", "1", "yes")
 
 
 def is_auto_ai_text_enabled() -> bool:
-    """Whether automatic background card capture may call Gemini text ('auto') or wait for manual click ('manual')."""
+    """Whether automatic background card capture may call AI text ('auto') or wait for manual click ('manual')."""
     return (db.get_setting("ai_auto_text", "auto") or "auto").strip().lower() != "manual"
+
+
+def _extract_json_object(text: str) -> dict[str, Any] | None:
+    """Robustly parse a JSON object from LLM text output (handles ```json fences and stray prose)."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    m = _JSON_FENCE_RE.search(raw)
+    if m:
+        try:
+            parsed = json.loads(m.group(1).strip())
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start != -1 and end > start:
+        try:
+            parsed = json.loads(raw[start : end + 1])
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+    return None
 
 
 def _enrichment_cache_key(word: str, sentence: str, source_lang: str, target_lang: str) -> str:
@@ -269,6 +558,133 @@ def search_images(
     return images[:limit]
 
 
+def _save_generated_image_bytes(
+    word: str,
+    raw_bytes: bytes,
+    *,
+    mime: str = "image/jpeg",
+    model: str = "",
+    provider: str = "",
+) -> dict[str, Any] | None:
+    if len(raw_bytes) < 512:
+        return None
+    low_mime = (mime or "image/jpeg").lower()
+    ext = ".png" if "png" in low_mime else ".webp" if "webp" in low_mime else ".jpg"
+    CARD_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^a-z0-9]+", "-", normalize(word) or "word").strip("-")[:28] or "word"
+    digest = hashlib.sha1(raw_bytes).hexdigest()[:12]
+    filename = f"{slug}-{digest}{ext}"
+    out_path = CARD_IMAGES_DIR / filename
+    out_path.write_bytes(raw_bytes)
+    return {
+        "url": f"/api/card-images/{filename}",
+        "title": f"AI Görsel · {word}",
+        "source": "ai",
+        "model": model,
+        "provider": provider,
+    }
+
+
+def _generate_image_gemini(
+    *,
+    word: str,
+    scene: str,
+    api_key: str,
+    http: httpx.Client,
+) -> dict[str, Any] | None:
+    for model in GEMINI_IMAGE_MODELS:
+        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        try:
+            resp = http.post(
+                endpoint,
+                params={"key": api_key},
+                json={
+                    "contents": [{"parts": [{"text": scene}]}],
+                    "generationConfig": {"responseModalities": ["IMAGE"]},
+                },
+            )
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            parts = (((data.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or []
+            for part in parts:
+                inline = part.get("inlineData") or part.get("inline_data")
+                if not isinstance(inline, dict) or not inline.get("data"):
+                    continue
+                mime = str(inline.get("mimeType") or inline.get("mime_type") or "image/jpeg")
+                raw_bytes = base64.b64decode(inline["data"])
+                saved = _save_generated_image_bytes(word, raw_bytes, mime=mime, model=model, provider="gemini")
+                if saved:
+                    return saved
+        except Exception:
+            continue
+    return None
+
+
+def _generate_image_openai_compat(
+    *,
+    word: str,
+    scene: str,
+    provider: str,
+    base_url: str,
+    api_key: str,
+    models: tuple[str, ...],
+    http: httpx.Client,
+) -> dict[str, Any] | None:
+    if not base_url:
+        return None
+    endpoint = base_url.rstrip("/")
+    if not endpoint.endswith("/images/generations"):
+        endpoint = f"{endpoint}/images/generations"
+
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    for model in models:
+        payload: dict[str, Any] = {
+            "model": model,
+            "prompt": scene,
+            "n": 1,
+        }
+        if not model.startswith("gpt-image"):
+            payload["response_format"] = "b64_json"
+            if model.startswith("dall-e"):
+                payload["size"] = "1024x1024"
+        else:
+            payload["size"] = "1024x1024"
+            payload["quality"] = "low"
+
+        try:
+            resp = http.post(endpoint, headers=headers, json=payload)
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            items = data.get("data") or []
+            if not items or not isinstance(items[0], dict):
+                continue
+            first = items[0]
+            if first.get("b64_json"):
+                raw_bytes = base64.b64decode(first["b64_json"])
+                saved = _save_generated_image_bytes(
+                    word, raw_bytes, mime="image/png", model=model, provider=provider
+                )
+                if saved:
+                    return saved
+            elif first.get("url"):
+                img_resp = http.get(str(first["url"]))
+                if img_resp.status_code == 200 and img_resp.content:
+                    mime = img_resp.headers.get("content-type", "image/png")
+                    saved = _save_generated_image_bytes(
+                        word, img_resp.content, mime=mime, model=model, provider=provider
+                    )
+                    if saved:
+                        return saved
+        except Exception:
+            continue
+    return None
+
+
 def generate_card_image(
     *,
     word: str,
@@ -276,12 +692,18 @@ def generate_card_image(
     sentence: str = "",
     visual_prompt: str = "",
     api_key: str | None = None,
+    provider: str | None = None,
+    base_url: str | None = None,
     client: httpx.Client | None = None,
     variation_seed: str = "",
 ) -> dict[str, Any] | None:
-    """Generate a tailored, text-free flashcard illustration via Nano Banana 2 Lite and cache it locally."""
-    key = (api_key or get_gemini_api_key()).strip()
-    if not key:
+    """Generate a tailored, text-free flashcard illustration via the configured AI provider and cache it locally."""
+    cfg = get_ai_config(
+        provider_override=provider,
+        api_key_override=api_key,
+        base_url_override=base_url,
+    )
+    if not cfg["is_configured"] or not cfg["supports_image"]:
         return None
 
     scene = (visual_prompt or "").strip()
@@ -302,47 +724,29 @@ def generate_card_image(
         scene = f"{scene} (Visual angle/mood variation: {variation_seed})"
 
     own_client = client is None
-    http = client or httpx.Client(timeout=28.0, headers={"User-Agent": USER_AGENT})
+    http = client or httpx.Client(timeout=32.0, headers={"User-Agent": USER_AGENT})
     try:
-        for model in GEMINI_IMAGE_MODELS:
-            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            try:
-                resp = http.post(
-                    endpoint,
-                    params={"key": key},
-                    json={
-                        "contents": [{"parts": [{"text": scene}]}],
-                        "generationConfig": {"responseModalities": ["IMAGE"]},
-                    },
-                )
-                if resp.status_code != 200:
-                    continue
-                data = resp.json()
-                parts = (((data.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or []
-                for part in parts:
-                    inline = part.get("inlineData") or part.get("inline_data")
-                    if not isinstance(inline, dict) or not inline.get("data"):
-                        continue
-                    mime = str(inline.get("mimeType") or inline.get("mime_type") or "image/jpeg").lower()
-                    ext = ".png" if "png" in mime else ".webp" if "webp" in mime else ".jpg"
-                    raw_bytes = base64.b64decode(inline["data"])
-                    if len(raw_bytes) < 512:
-                        continue
-                    CARD_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-                    slug = re.sub(r"[^a-z0-9]+", "-", normalize(word) or "word").strip("-")[:28] or "word"
-                    digest = hashlib.sha1(raw_bytes).hexdigest()[:12]
-                    filename = f"{slug}-{digest}{ext}"
-                    out_path = CARD_IMAGES_DIR / filename
-                    out_path.write_bytes(raw_bytes)
-                    return {
-                        "url": f"/api/card-images/{filename}",
-                        "title": f"AI Görsel · {word}",
-                        "source": "ai",
-                        "model": model,
-                    }
-            except Exception:
-                continue
-        return None
+        resolved = cfg["provider"]
+        if resolved == "gemini":
+            return _generate_image_gemini(
+                word=word,
+                scene=scene,
+                api_key=cfg["api_key"],
+                http=http,
+            )
+        meta = AI_PROVIDERS.get(resolved) or {}
+        img_models = tuple(meta.get("image_models") or ())
+        if not img_models:
+            return None
+        return _generate_image_openai_compat(
+            word=word,
+            scene=scene,
+            provider=resolved,
+            base_url=cfg["base_url"],
+            api_key=cfg["api_key"],
+            models=img_models,
+            http=http,
+        )
     finally:
         if own_client:
             http.close()
@@ -384,7 +788,287 @@ def _prepend_song_sentence_example(
     return [song_entry, *filtered[:3]]
 
 
-def enrich_with_gemini(
+def _candidate_models(cfg: dict[str, Any]) -> list[str]:
+    custom = (cfg.get("model") or "").strip()
+    defaults = list((AI_PROVIDERS.get(cfg["provider"]) or {}).get("models") or ())
+    if custom:
+        return [custom, *[m for m in defaults if m != custom]]
+    return defaults
+
+
+def _call_gemini_text(
+    prompt: str,
+    *,
+    api_key: str,
+    models: list[str],
+    http: httpx.Client,
+    max_tokens: int = 450,
+    json_mode: bool = True,
+) -> tuple[str, str, int]:
+    last_status = 0
+    for model in models:
+        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        gen_cfg: dict[str, Any] = {
+            "temperature": 0.3,
+            "maxOutputTokens": max_tokens,
+        }
+        if json_mode:
+            gen_cfg["responseMimeType"] = "application/json"
+        try:
+            resp = http.post(
+                endpoint,
+                params={"key": api_key},
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": gen_cfg,
+                },
+            )
+            last_status = resp.status_code
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            text = (
+                (((data.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or [{}]
+            )[0].get("text", "")
+            if text:
+                return str(text), model, 200
+        except Exception:
+            continue
+    return "", "", last_status
+
+
+def _call_openai_compat_text(
+    prompt: str,
+    *,
+    provider: str,
+    base_url: str,
+    api_key: str,
+    models: list[str],
+    http: httpx.Client,
+    max_tokens: int = 500,
+    json_mode: bool = True,
+) -> tuple[str, str, int]:
+    if not base_url:
+        return "", "", 0
+    endpoint = base_url.rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint = f"{endpoint}/chat/completions"
+
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    if provider == "openrouter":
+        headers["HTTP-Referer"] = "http://localhost:8888"
+        headers["X-Title"] = "LyricSync Studio"
+
+    system_msg = (
+        "You are a concise language-learning assistant. Reply with a single valid JSON object only."
+        if json_mode
+        else "You are a helpful assistant."
+    )
+
+    last_status = 0
+    for model in models:
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_msg},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.3,
+            "max_tokens": max_tokens,
+        }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        try:
+            resp = http.post(endpoint, headers=headers, json=body)
+            # Some OpenAI-compatible servers (e.g. older Ollama/custom models) reject response_format
+            if resp.status_code == 400 and "response_format" in body:
+                body_no_fmt = {k: v for k, v in body.items() if k != "response_format"}
+                resp = http.post(endpoint, headers=headers, json=body_no_fmt)
+            last_status = resp.status_code
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            msg = ((data.get("choices") or [{}])[0]).get("message") or {}
+            content = msg.get("content") or ""
+            if isinstance(content, list):
+                content = "".join(
+                    str(part.get("text") or "") for part in content if isinstance(part, dict)
+                )
+            if content:
+                return str(content), model, 200
+        except Exception:
+            continue
+    return "", "", last_status
+
+
+def _call_anthropic_text(
+    prompt: str,
+    *,
+    base_url: str,
+    api_key: str,
+    models: list[str],
+    http: httpx.Client,
+    max_tokens: int = 550,
+    json_mode: bool = True,
+) -> tuple[str, str, int]:
+    endpoint = (base_url or "https://api.anthropic.com/v1").rstrip("/")
+    if not endpoint.endswith("/messages"):
+        endpoint = f"{endpoint}/messages"
+
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    system_msg = (
+        "You are a concise language-learning assistant. Respond with a single valid JSON object only, no markdown or extra commentary."
+        if json_mode
+        else "You are a helpful assistant."
+    )
+
+    last_status = 0
+    for model in models:
+        try:
+            resp = http.post(
+                endpoint,
+                headers=headers,
+                json={
+                    "model": model,
+                    "max_tokens": max_tokens,
+                    "temperature": 0.3,
+                    "system": system_msg,
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+            )
+            last_status = resp.status_code
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            blocks = data.get("content") or []
+            text = "".join(
+                str(b.get("text") or "")
+                for b in blocks
+                if isinstance(b, dict) and b.get("type") == "text"
+            ).strip()
+            if text:
+                return text, model, 200
+        except Exception:
+            continue
+    return "", "", last_status
+
+
+def _call_provider_text(
+    prompt: str,
+    cfg: dict[str, Any],
+    http: httpx.Client,
+    *,
+    max_tokens: int = 500,
+    json_mode: bool = True,
+) -> tuple[str, str, int]:
+    models = _candidate_models(cfg)
+    if not models:
+        return "", "", 0
+    style = cfg["style"]
+    if style == "gemini":
+        return _call_gemini_text(
+            prompt,
+            api_key=cfg["api_key"],
+            models=models,
+            http=http,
+            max_tokens=max_tokens,
+            json_mode=json_mode,
+        )
+    if style == "anthropic":
+        return _call_anthropic_text(
+            prompt,
+            base_url=cfg["base_url"],
+            api_key=cfg["api_key"],
+            models=models,
+            http=http,
+            max_tokens=max_tokens,
+            json_mode=json_mode,
+        )
+    return _call_openai_compat_text(
+        prompt,
+        provider=cfg["provider"],
+        base_url=cfg["base_url"],
+        api_key=cfg["api_key"],
+        models=models,
+        http=http,
+        max_tokens=max_tokens,
+        json_mode=json_mode,
+    )
+
+
+def test_ai_connection(
+    *,
+    provider: str | None = None,
+    api_key: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Verify the configured (or unsaved) AI provider credentials with a minimal token request."""
+    cfg = get_ai_config(
+        provider_override=provider,
+        api_key_override=api_key,
+        model_override=model,
+        base_url_override=base_url,
+    )
+    if not cfg["is_configured"]:
+        if cfg["configured_provider"] == "custom":
+            return {
+                "status": "error",
+                "message": "Özel sağlayıcı için en azından Base URL adresini girin (örn. http://localhost:11434/v1).",
+            }
+        return {
+            "status": "error",
+            "message": "Test etmek için önce bir API anahtarı girin.",
+        }
+
+    own_client = client is None
+    http = client or httpx.Client(timeout=18.0, headers={"User-Agent": USER_AGENT})
+    try:
+        text, used_model, status_code = _call_provider_text(
+            'Reply ONLY with JSON: {"ok": true}',
+            cfg,
+            http,
+            max_tokens=30,
+            json_mode=True,
+        )
+        if text:
+            return {
+                "status": "ok",
+                "provider": cfg["provider"],
+                "provider_label": cfg["provider_label"],
+                "model": used_model,
+                "supports_image": cfg["supports_image"],
+                "message": f"{cfg['provider_label']} bağlantısı başarılı! (Model: {used_model})",
+            }
+        if status_code in (401, 403):
+            msg = f"{cfg['provider_label']}: API anahtarı geçersiz veya yetkisiz (HTTP {status_code})."
+        elif status_code == 429:
+            msg = f"{cfg['provider_label']}: Kota veya hız limiti aşıldı (HTTP 429)."
+        elif status_code == 404:
+            msg = f"{cfg['provider_label']}: Model veya uç nokta bulunamadı (HTTP 404). Model adını / Base URL'yi kontrol edin."
+        elif status_code:
+            msg = f"{cfg['provider_label']} yanıt vermedi (HTTP {status_code}). Anahtar, sağlayıcı ve model adını kontrol edin."
+        else:
+            msg = f"{cfg['provider_label']} sunucusuna bağlanılamadı. İnternet bağlantısını veya Base URL adresini kontrol edin."
+        return {
+            "status": "error",
+            "provider": cfg["provider"],
+            "provider_label": cfg["provider_label"],
+            "message": msg,
+        }
+    finally:
+        if own_client:
+            http.close()
+
+
+def enrich_with_ai(
     word: str,
     *,
     sentence: str = "",
@@ -394,20 +1078,30 @@ def enrich_with_gemini(
     title: str = "",
     include_image_prompt: bool = False,
     use_cache: bool = True,
+    provider: str | None = None,
     api_key: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
     client: httpx.Client | None = None,
 ) -> dict[str, Any] | None:
-    key = (api_key or get_gemini_api_key()).strip()
-    if not key:
+    cfg = get_ai_config(
+        provider_override=provider,
+        api_key_override=api_key,
+        model_override=model,
+        base_url_override=base_url,
+    )
+    if not cfg["is_configured"]:
         return None
 
+    resolved_provider = cfg["provider"]
     cache_key = _enrichment_cache_key(word, sentence, source_lang, target_lang)
     if use_cache:
         cached = db.get_enrichment_cache(cache_key)
-        if cached and cached.get("provider") == "gemini":
+        if cached and cached.get("provider") == resolved_provider:
             payload = dict(cached["payload"])
             if not include_image_prompt or payload.get("image_prompt"):
                 payload["cached"] = True
+                payload.setdefault("provider_label", provider_label(resolved_provider))
                 return payload
 
     lang_label = {
@@ -440,75 +1134,91 @@ def enrich_with_gemini(
     )
 
     own_client = client is None
-    http = client or httpx.Client(timeout=22.0, headers={"User-Agent": USER_AGENT})
+    http = client or httpx.Client(timeout=24.0, headers={"User-Agent": USER_AGENT})
     try:
-        for model in GEMINI_MODELS:
-            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            try:
-                resp = http.post(
-                    endpoint,
-                    params={"key": key},
-                    json={
-                        "contents": [{"parts": [{"text": prompt}]}],
-                        "generationConfig": {
-                            "temperature": 0.3,
-                            "maxOutputTokens": 450,
-                            "responseMimeType": "application/json",
-                        },
-                    },
-                )
-                if resp.status_code != 200:
-                    continue
-                data = resp.json()
-                text = (
-                    (((data.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or [{}]
-                )[0].get("text", "")
-                if not text:
-                    continue
-                parsed = json.loads(text)
-                examples = [
-                    {
-                        "text": str(ex.get("text") or "").strip(),
-                        "translation": str(ex.get("translation") or "").strip(),
-                    }
-                    for ex in (parsed.get("examples") or [])
-                    if isinstance(ex, dict) and str(ex.get("text") or "").strip()
-                ][:3]
-                sentence_tr = str(parsed.get("sentence_translation") or "").strip()
-                if sentence and not sentence_tr:
-                    sentence_tr = _translate_text(sentence, source_lang, target_lang, http)
-                final_examples = _prepend_song_sentence_example(examples, sentence, sentence_tr)
+        text, used_model, _status = _call_provider_text(
+            prompt,
+            cfg,
+            http,
+            max_tokens=500,
+            json_mode=True,
+        )
+        if not text:
+            return None
+        parsed = _extract_json_object(text)
+        if not parsed:
+            return None
 
-                raw_queries = parsed.get("image_queries")
-                image_queries: list[str] = []
-                if isinstance(raw_queries, list):
-                    image_queries = [str(x).strip() for x in raw_queries if str(x).strip()][:3]
-                legacy_q = str(parsed.get("image_query") or "").strip()
-                if legacy_q and legacy_q not in image_queries:
-                    image_queries.insert(0, legacy_q)
-                if not image_queries:
-                    image_queries = [word]
+        examples = [
+            {
+                "text": str(ex.get("text") or "").strip(),
+                "translation": str(ex.get("translation") or "").strip(),
+            }
+            for ex in (parsed.get("examples") or [])
+            if isinstance(ex, dict) and str(ex.get("text") or "").strip()
+        ][:3]
+        sentence_tr = str(parsed.get("sentence_translation") or "").strip()
+        if sentence and not sentence_tr:
+            sentence_tr = _translate_text(sentence, source_lang, target_lang, http)
+        final_examples = _prepend_song_sentence_example(examples, sentence, sentence_tr)
 
-                result = {
-                    "provider": "gemini",
-                    "model": model,
-                    "meaning": str(parsed.get("meaning") or "").strip(),
-                    "sentence_translation": sentence_tr,
-                    "details": str(parsed.get("details") or "").strip(),
-                    "examples": final_examples,
-                    "image_query": image_queries[0],
-                    "image_queries": image_queries,
-                    "image_prompt": str(parsed.get("image_prompt") or "").strip(),
-                    "cached": False,
-                }
-                db.put_enrichment_cache(cache_key, "gemini", result)
-                return result
-            except Exception:
-                continue
-        return None
+        raw_queries = parsed.get("image_queries")
+        image_queries: list[str] = []
+        if isinstance(raw_queries, list):
+            image_queries = [str(x).strip() for x in raw_queries if str(x).strip()][:3]
+        legacy_q = str(parsed.get("image_query") or "").strip()
+        if legacy_q and legacy_q not in image_queries:
+            image_queries.insert(0, legacy_q)
+        if not image_queries:
+            image_queries = [word]
+
+        result = {
+            "provider": resolved_provider,
+            "provider_label": cfg["provider_label"],
+            "model": used_model,
+            "meaning": str(parsed.get("meaning") or "").strip(),
+            "sentence_translation": sentence_tr,
+            "details": str(parsed.get("details") or "").strip(),
+            "examples": final_examples,
+            "image_query": image_queries[0],
+            "image_queries": image_queries,
+            "image_prompt": str(parsed.get("image_prompt") or "").strip(),
+            "cached": False,
+        }
+        db.put_enrichment_cache(cache_key, resolved_provider, result)
+        return result
     finally:
         if own_client:
             http.close()
+
+
+def enrich_with_gemini(
+    word: str,
+    *,
+    sentence: str = "",
+    source_lang: str = "en",
+    target_lang: str = "tr",
+    artist: str = "",
+    title: str = "",
+    include_image_prompt: bool = False,
+    use_cache: bool = True,
+    api_key: str | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, Any] | None:
+    """Backwards-compatible wrapper for Gemini enrichment."""
+    return enrich_with_ai(
+        word,
+        sentence=sentence,
+        source_lang=source_lang,
+        target_lang=target_lang,
+        artist=artist,
+        title=title,
+        include_image_prompt=include_image_prompt,
+        use_cache=use_cache,
+        provider="gemini",
+        api_key=api_key,
+        client=client,
+    )
 
 
 def enrich_free(
@@ -613,6 +1323,7 @@ def enrich_free(
 
         return {
             "provider": "free",
+            "provider_label": "Zengin Sözlük",
             "meaning": meaning,
             "sentence_translation": sentence_tr,
             "details": "\n".join(detail_parts).strip(),
@@ -636,6 +1347,7 @@ def enrich_word(
     title: str = "",
     generate_ai_image: bool = False,
     allow_gemini: bool = True,
+    allow_ai: bool | None = None,
     use_cache: bool = True,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
@@ -645,11 +1357,12 @@ def enrich_word(
 
     tgt = (target_lang or db.get_setting("target_lang", "tr") or "tr").lower().strip()[:2]
     src = (source_lang or "en").lower().strip()[:2]
+    can_use_ai = allow_gemini if allow_ai is None else bool(allow_ai)
 
-    # Prefer Gemini when API key is configured and allowed, seamlessly fall back to rich free enrichment
+    # Prefer configured AI provider when allowed, seamlessly fall back to rich free enrichment
     rich: dict[str, Any] | None = None
-    if allow_gemini:
-        rich = enrich_with_gemini(
+    if can_use_ai:
+        rich = enrich_with_ai(
             cleaned,
             sentence=sentence,
             source_lang=src,
@@ -687,8 +1400,8 @@ def enrich_word(
             seen_urls.add(local_img["url"])
             candidate_items.append(local_img)
 
-    # Optional bespoke AI flashcard visual via Nano Banana 2 Lite (only when opted in and no cached AI image exists)
-    if generate_ai_image and rich["provider"] == "gemini" and not local_ai_imgs:
+    # Optional bespoke AI flashcard visual (only when opted in, provider supports images, and no cached AI image exists)
+    if generate_ai_image and rich["provider"] not in ("free", "cache") and not local_ai_imgs:
         ai_img = generate_card_image(
             word=cleaned,
             meaning=rich.get("meaning") or "",
@@ -709,6 +1422,7 @@ def enrich_word(
         "status": "ok",
         "word": cleaned,
         "provider": rich["provider"],
+        "provider_label": rich.get("provider_label") or provider_label(rich["provider"]),
         "cached": bool(rich.get("cached", False)),
         "meaning": rich["meaning"],
         "sentence_translation": rich.get("sentence_translation") or "",
@@ -755,6 +1469,7 @@ def enrich_card(
             return {
                 "status": "ok",
                 "provider": "cache",
+                "provider_label": "Yerel Önbellek",
                 "card": updated or card,
                 "image_query": card["word"],
                 "image_candidates": [reused_image] if reused_image else [],
@@ -762,7 +1477,7 @@ def enrich_card(
             }
 
     effective_ai_image = is_auto_ai_image_enabled() if generate_ai_image is None else bool(generate_ai_image)
-    allow_gemini = is_auto_ai_text_enabled() if is_auto else True
+    allow_ai = is_auto_ai_text_enabled() if is_auto else True
 
     rich = enrich_word(
         card["word"],
@@ -770,7 +1485,7 @@ def enrich_card(
         artist=card.get("source_artist") or "",
         title=card.get("source_title") or "",
         generate_ai_image=effective_ai_image,
-        allow_gemini=allow_gemini,
+        allow_ai=allow_ai,
         use_cache=True,
         client=client,
     )
@@ -802,6 +1517,7 @@ def enrich_card(
     return {
         "status": "ok",
         "provider": rich["provider"],
+        "provider_label": rich.get("provider_label") or provider_label(rich["provider"]),
         "card": updated or card,
         "image_query": rich.get("image_query") or card["word"],
         "image_candidates": rich["image_candidates"],
@@ -816,7 +1532,7 @@ def get_card_image_candidates(
     limit: int = 8,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    """Return sensible image candidates for a card's arrow carousel (0 Gemini tokens spent on modal open)."""
+    """Return sensible image candidates for a card's arrow carousel (0 AI tokens spent on modal open)."""
     card = db.get_card(card_id)
     if card is None:
         raise KeyError("Kart bulunamadı.")
@@ -825,7 +1541,7 @@ def get_card_image_candidates(
     extra_qs: list[str] = []
 
     if not search_q:
-        # Reuse cached Gemini image_queries if this card was previously enriched (0 tokens)
+        # Reuse cached AI image_queries if this card was previously enriched (0 tokens)
         tgt = (db.get_setting("target_lang", "tr") or "tr").lower().strip()[:2]
         cache_key = _enrichment_cache_key(card["word"], card.get("sentence") or "", "en", tgt)
         cached = db.get_enrichment_cache(cache_key)
@@ -862,9 +1578,12 @@ def get_card_image_candidates(
             seen.add(img["url"])
             combined.append(img)
 
+    ai_cfg = get_ai_config()
     return {
         "status": "ok",
         "query": search_q,
         "images": combined[: max(limit + 2, 10)],
         "has_gemini_key": bool(get_gemini_api_key()),
+        "has_ai_key": bool(ai_cfg["is_configured"]),
+        "ai_supports_image": bool(ai_cfg["supports_image"]),
     }

@@ -367,6 +367,25 @@
                 </div>
                 <span class="deck-sub" id="sync-status-label">Hazır</span>
               </div>
+
+              <div class="sync-offset-bar" id="sync-offset-bar" aria-label="Söz senkron ayarı">
+                <div class="sync-offset-head">
+                  <span class="sync-offset-label">Söz Senkronu</span>
+                  <span class="sync-offset-val" id="sync-offset-value">0.0 sn</span>
+                </div>
+                <div class="sync-offset-controls">
+                  <button class="btn btn-sm sync-nudge-btn" type="button" data-sync-delta="-2000" title="Sözleri 2 sn geri al">-2s</button>
+                  <button class="btn btn-sm sync-nudge-btn" type="button" data-sync-delta="-500" title="Sözleri 0.5 sn geri al">-0.5s</button>
+                  <button class="btn btn-sm sync-nudge-btn" type="button" data-sync-delta="-100" title="Sözleri 0.1 sn geri al">-0.1s</button>
+                  <button class="btn btn-sm sync-nudge-btn" type="button" data-sync-delta="100" title="Sözleri 0.1 sn ileri al">+0.1s</button>
+                  <button class="btn btn-sm sync-nudge-btn" type="button" data-sync-delta="500" title="Sözleri 0.5 sn ileri al">+0.5s</button>
+                  <button class="btn btn-sm sync-nudge-btn" type="button" data-sync-delta="2000" title="Sözleri 2 sn ileri al">+2s</button>
+                </div>
+                <div class="sync-offset-actions">
+                  <button class="btn btn-sm btn-amber" id="btn-sync-snap" type="button" title="Aktif satırın zamanını şu anki video saniyesine eşitle">Bu Satıra Eşitle</button>
+                  <button class="btn btn-sm" id="btn-sync-reset" type="button" title="Senkron kaydırmayı sıfırla">Sıfırla</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -394,6 +413,7 @@
             <span><span class="kbd">Tab</span> / <span class="kbd">→</span> Kelime atla</span>
             <span><span class="kbd">Ctrl+S</span> Kart yakala</span>
             <span><span class="kbd">1–4</span> Şık seç</span>
+            <span><span class="kbd">Alt+←/→</span> Senkron ±0.25s</span>
             <span>Satıra tıkla: O satıra geç</span>
             <span>Aktif kelimeye tıkla: Sözlük + Kart</span>
           </div>
@@ -407,6 +427,17 @@
               <span id="saved-encounter-detail" class="deck-sub" style="margin-left:8px;color:var(--ink-primary);"></span>
             </div>
             <button class="btn btn-sm" id="saved-encounter-close" type="button">Tamam</button>
+          </div>
+
+          <div class="sync-mismatch-banner hidden" id="sync-mismatch-banner" role="alert">
+            <div class="sync-mismatch-copy">
+              <strong>Senkron Uyarısı</strong>
+              <span id="sync-mismatch-text"></span>
+            </div>
+            <div class="sync-mismatch-actions">
+              <button class="btn btn-primary btn-sm" id="btn-sync-find-studio" type="button">Stüdyo Videosu Bul</button>
+              <button class="btn btn-sm" id="btn-sync-mismatch-dismiss" type="button">Kapat</button>
+            </div>
           </div>
 
           <div class="song-saved-summary hidden" id="song-saved-summary"></div>
@@ -496,9 +527,16 @@
           </div>
 
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:var(--radius-sm);background:var(--bg-input);border:1px solid var(--border-subtle);">
-            <div style="display:flex;align-items:center;gap:10px;">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
               <button class="btn btn-primary btn-sm" id="studio-stamp-btn" type="button">Satıra Damga Bas (Space)</button>
               <button class="btn btn-sm" id="studio-play-toggle-btn" type="button">Oynat / Duraklat</button>
+              <div class="studio-bulk-shift" aria-label="Tüm satırları kaydır">
+                <span class="deck-sub">Tümü:</span>
+                <button class="btn btn-sm" type="button" data-studio-shift="-2000">-2s</button>
+                <button class="btn btn-sm" type="button" data-studio-shift="-500">-0.5s</button>
+                <button class="btn btn-sm" type="button" data-studio-shift="500">+0.5s</button>
+                <button class="btn btn-sm" type="button" data-studio-shift="2000">+2s</button>
+              </div>
             </div>
             <span class="time-code" id="studio-clock">00:00.00</span>
           </div>
@@ -700,9 +738,9 @@
 
   <!-- Settings Modal -->
   <div class="modal-backdrop hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
-    <div class="modal-dialog">
+    <div class="modal-dialog settings-dialog">
       <div class="modal-head">
-        <h2 id="settings-modal-title">Uygulama &amp; Spotify Ayarları</h2>
+        <h2 id="settings-modal-title">Uygulama &amp; Yapay Zeka Ayarları</h2>
         <button class="icon-btn" id="close-settings-btn" type="button" aria-label="Kapat">×</button>
       </div>
       <form id="settings-form" class="form-grid">
@@ -711,25 +749,66 @@
           <input type="text" class="input" id="set-spotify-client-id" placeholder="Spotify Dashboard'dan alınan Client ID (Secret gerekmez)" />
           <span class="deck-sub">Spotify Developer Dashboard Redirect URI: <code style="font-family:var(--font-mono);">http://127.0.0.1:8888/callback</code></span>
         </div>
-        <div class="field full">
-          <label for="set-gemini-api-key">Gemini API Key (İsteğe Bağlı — Yapay Zeka Kart Zenginleştirme)</label>
-          <input type="password" class="input" id="set-gemini-api-key" placeholder="AIza... (boş bırakılırsa ücretsiz sözlük + örnek cümle + Openverse görsel çalışır)" autocomplete="off" />
-          <span class="deck-sub" id="set-gemini-status">Durum: Ücretsiz sözlük + Openverse görsel modu aktif</span>
+
+        <div class="field full settings-section-divider">
+          <span>Yapay Zeka (AI) Kart Zenginleştirme — İsteğe Bağlı</span>
         </div>
+
+        <div class="field">
+          <label for="set-ai-provider">AI Sağlayıcı</label>
+          <select class="select" id="set-ai-provider">
+            <option value="auto">Otomatik Algıla (API anahtarından)</option>
+            <option value="gemini">Google Gemini</option>
+            <option value="openai">OpenAI (ChatGPT)</option>
+            <option value="anthropic">Anthropic (Claude)</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="groq">Groq</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="xai">xAI (Grok)</option>
+            <option value="mistral">Mistral AI</option>
+            <option value="custom">Özel / OpenAI Uyumlu (Ollama, Together, vb.)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="set-ai-model">Model (İsteğe Bağlı)</label>
+          <input type="text" class="input" id="set-ai-model" placeholder="Varsayılan model otomatik seçilir" autocomplete="off" />
+        </div>
+
+        <div class="field full hidden" id="set-ai-base-url-field">
+          <label for="set-ai-base-url">API Base URL (OpenAI Uyumlu)</label>
+          <input type="url" class="input" id="set-ai-base-url" placeholder="Örn. https://api.together.xyz/v1 veya http://localhost:11434/v1" autocomplete="off" />
+          <span class="deck-sub">Yerel Ollama / LM Studio için API anahtarı boş bırakılabilir; sadece Base URL ve model adı yeterlidir.</span>
+        </div>
+
+        <div class="field full">
+          <label for="set-ai-api-key">AI API Key</label>
+          <div class="settings-key-row">
+            <input type="password" class="input" id="set-ai-api-key" placeholder="AIza... / sk-... / sk-ant-... / sk-or-... / gsk_... (boşsa ücretsiz mod)" autocomplete="off" />
+            <button class="btn btn-sm" id="set-ai-test-btn" type="button" title="Girilen veya kayıtlı API bağlantısını test et">Test Et</button>
+            <button class="btn btn-danger btn-sm hidden" id="set-ai-clear-btn" type="button" title="Kayıtlı API anahtarını sil">Kaldır</button>
+          </div>
+          <span class="deck-sub" id="set-ai-status">Durum: Ücretsiz sözlük + Openverse görsel modu aktif</span>
+        </div>
+
         <div class="field">
           <label for="set-ai-auto-image">Otomatik AI Görsel Üretimi</label>
           <select class="select" id="set-ai-auto-image">
             <option value="false">Kapalı — Token Tasarrufu (Sadece 'AI Görsel Üret'e basınca)</option>
-            <option value="true">Açık (Kart kaydederken/detaylandırırken otomatik üret)</option>
+            <option value="true">Açık (Gemini / OpenAI / xAI ile otomatik üret)</option>
           </select>
         </div>
         <div class="field">
-          <label for="set-ai-auto-text">Gemini Metin Zenginleştirme</label>
+          <label for="set-ai-auto-text">AI Metin Zenginleştirme</label>
           <select class="select" id="set-ai-auto-text">
             <option value="auto">Otomatik + Önbellekli (Yeni kartlarda)</option>
             <option value="manual">Sadece Manuel ('Detaylandır'a basınca — 0 otomatik token)</option>
           </select>
         </div>
+
+        <div class="field full settings-section-divider">
+          <span>Dil &amp; Oynanış</span>
+        </div>
+
         <div class="field">
           <label for="set-target-lang">Çeviri Hedef Dili</label>
           <select class="select" id="set-target-lang">

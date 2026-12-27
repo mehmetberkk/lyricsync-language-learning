@@ -290,6 +290,155 @@ def test_seed_curated_exercises_repairs_broken_youtube_ids():
     assert repaired["youtube_id"] == "Fpu5a0Bl8eY"
 
 
+def test_parse_artist_title_handles_reversed_title_artist_and_noise():
+    artist, title = youtube_service.parse_artist_title(
+        "The Emptiness Machine (Official Music Video) - Linkin Park",
+        "Linkin Park",
+    )
+    assert artist == "Linkin Park"
+    assert title == "The Emptiness Machine"
+
+    artist2, title2 = youtube_service.parse_artist_title(
+        "EMINEM - Beautiful | Türkçe Çeviri",
+        "Some Channel",
+    )
+    assert artist2 == "EMINEM"
+    assert title2 == "Beautiful"
+
+    artist3, title3 = youtube_service.parse_artist_title(
+        "Linkin Park - The Emptiness Machine / Lyrics",
+        "Lyrics Channel",
+    )
+    assert artist3 == "Linkin Park"
+    assert title3 == "The Emptiness Machine"
+
+
+def test_search_youtube_deduplicates_ranks_studio_and_matches_duration():
+    yt_data = {
+        "contents": {
+            "twoColumnSearchResultsRenderer": {
+                "primaryContents": {
+                    "sectionListRenderer": {
+                        "contents": [
+                            {
+                                "itemSectionRenderer": {
+                                    "contents": [
+                                        {
+                                            "videoRenderer": {
+                                                "videoId": "MV_LONG_123",
+                                                "title": {"runs": [{"text": "Fontaines D.C. - Starburster (Official Video)"}]},
+                                                "ownerText": {"runs": [{"text": "Fontaines DC"}]},
+                                                "lengthText": {"simpleText": "4:25"},
+                                            }
+                                        },
+                                        {
+                                            "videoRenderer": {
+                                                "videoId": "LIVE_VER_12",
+                                                "title": {"runs": [{"text": "Fontaines D.C. - Starburster (Live at Glastonbury)"}]},
+                                                "ownerText": {"runs": [{"text": "BBC Music"}]},
+                                                "lengthText": {"simpleText": "4:37"},
+                                            }
+                                        },
+                                        {
+                                            "videoRenderer": {
+                                                "videoId": "STUDIO_1234",
+                                                "title": {"runs": [{"text": "Fontaines D.C. - Starburster (Official Audio)"}]},
+                                                "ownerText": {"runs": [{"text": "Fontaines DC"}]},
+                                                "lengthText": {"simpleText": "3:42"},
+                                            }
+                                        },
+                                        {
+                                            # Duplicate ID should be ignored
+                                            "videoRenderer": {
+                                                "videoId": "STUDIO_1234",
+                                                "title": {"runs": [{"text": "Fontaines D.C. - Starburster (Official Audio)"}]},
+                                                "ownerText": {"runs": [{"text": "Fontaines DC"}]},
+                                                "lengthText": {"simpleText": "3:42"},
+                                            }
+                                        },
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    }
+    html = f"<html><script>var ytInitialData = {json.dumps(yt_data)};</script></html>"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/results" in str(request.url):
+            return httpx.Response(200, text=html)
+        if "/embed/" in str(request.url):
+            inner = json.dumps({"previewPlayabilityStatus": {"status": "OK", "playableInEmbed": True}})
+            return httpx.Response(200, text=f'<script>{{"embedded_player_response":{json.dumps(inner)}}}</script>')
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    res = youtube_service.search_youtube("Fontaines D.C. Starburster", limit=10, client=client)
+    assert res["status"] == "ok"
+    ids = [r["youtube_id"] for r in res["results"]]
+    assert len(ids) == 3  # deduplicated
+    assert ids[0] == "STUDIO_1234"
+    assert ids[-1] == "LIVE_VER_12"
+    assert res["results"][0]["sync_tier"] == "studio"
+
+    matched = youtube_service.match_track_video(
+        "Fontaines D.C.",
+        "Starburster",
+        duration_ms=221000,
+        client=client,
+    )
+    assert matched["status"] == "ok"
+    assert matched["video"]["youtube_id"] == "STUDIO_1234"
+    assert matched["duration_diff_ms"] == 1000
+    client.close()
+
+
+def test_resolve_youtube_video_detects_duration_sync_mismatch():
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "oembed" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "title": "Fontaines D.C. - Starburster (Official Video)",
+                    "author_name": "Fontaines DC",
+                    "thumbnail_url": "https://i.ytimg.com/vi/KHocVRUlvkk/hqdefault.jpg",
+                },
+            )
+        if "/watch" in url:
+            return httpx.Response(200, text='<html>"lengthSeconds":"265"</html>')
+        if request.url.path == "/api/get":
+            return httpx.Response(404)
+        if request.url.path == "/api/search":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "artistName": "Fontaines D.C.",
+                        "trackName": "Starburster",
+                        "duration": 221,
+                        "syncedLyrics": "[00:18.12]It may feel bad\n[03:33.13]Momentary blissness\n[03:38.32]",
+                    }
+                ],
+            )
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    resolved = youtube_service.resolve_youtube_video("KHocVRUlvkk", client=client)
+    assert resolved["status"] == "ok"
+    assert resolved["duration_ms"] == 265000
+    assert resolved["lrc_duration_ms"] == 221000
+    assert resolved["duration_diff_ms"] == 44000
+    assert resolved["sync_warning"] is not None
+    assert "44 sn" in resolved["sync_warning"]
+    # Stop marker [03:38.32] capped the last line's end_ms instead of stretching to 4:25
+    assert resolved["lines"][-1]["end_ms"] == 218320
+    client.close()
+
+
 # ---------------------------------------------------------------------------
 # Dictionary Service
 # ---------------------------------------------------------------------------

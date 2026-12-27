@@ -49,6 +49,13 @@ export class StudioEditor {
     document.getElementById("studio-export-lrc-btn")?.addEventListener("click", () => this.exportLrc());
     document.getElementById("studio-reset-btn")?.addEventListener("click", () => this.reset());
 
+    document.querySelectorAll("[data-studio-shift]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const delta = Number(btn.dataset.studioShift || 0);
+        this.shiftAllTimestamps(delta);
+      });
+    });
+
     document.getElementById("studio-import-lrc")?.addEventListener("change", async (ev) => {
       const file = ev.target.files?.[0];
       if (!file) return;
@@ -271,6 +278,24 @@ export class StudioEditor {
     } catch (err) {
       showToast(err.message || "LRCLIB araması başarısız.", "error");
     }
+  }
+
+  shiftAllTimestamps(deltaMs) {
+    if (!deltaMs || !this.rows.length) return;
+    let shifted = 0;
+    for (const r of this.rows) {
+      if (r.start_ms !== null) {
+        r.start_ms = Math.max(0, r.start_ms + deltaMs);
+        shifted += 1;
+      }
+    }
+    if (!shifted) {
+      showToast("Önce zaman damgalı satırlar ekleyin.", "info");
+      return;
+    }
+    this._renderSyncList();
+    const sec = (deltaMs / 1000).toFixed(1);
+    showToast(`Tüm satırlar ${deltaMs > 0 ? `+${sec}` : sec} sn kaydırıldı.`, "success");
   }
 
   stampCurrentRow() {

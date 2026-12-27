@@ -306,3 +306,209 @@ def test_settings_api_updates_ai_token_saving_preferences():
         assert s1["ai_auto_text"] == "manual"
 
         assert client.put("/api/settings", json={"ai_auto_text": "invalid"}).status_code == 422
+
+
+def test_detect_provider_from_key_prefixes():
+    assert enrichment_service.detect_provider_from_key("AIzaSyDummyKey123") == "gemini"
+    assert enrichment_service.detect_provider_from_key("sk-proj-abc123") == "openai"
+    assert enrichment_service.detect_provider_from_key("sk-ant-api03-xyz") == "anthropic"
+    assert enrichment_service.detect_provider_from_key("sk-or-v1-xyz") == "openrouter"
+    assert enrichment_service.detect_provider_from_key("gsk_live123") == "groq"
+    assert enrichment_service.detect_provider_from_key("xai-secret123") == "xai"
+
+
+def test_enrich_word_with_openai_auto_detected_and_image_generation(tmp_path, monkeypatch):
+    monkeypatch.setattr(enrichment_service, "CARD_IMAGES_DIR", tmp_path)
+    db.set_setting("ai_provider", "auto")
+    db.set_setting("ai_api_key", "sk-proj-fake-openai-key")
+    db.set_setting("ai_model", "gpt-4o-mini")
+
+    seen_auth_headers: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://api.openai.com/v1/chat/completions":
+            seen_auth_headers.append(request.headers.get("authorization", ""))
+            body = json.loads(request.content.decode("utf-8"))
+            assert body["model"] == "gpt-4o-mini"
+            payload = {
+                "meaning": "kararlılık, direnç",
+                "sentence_translation": "fırtınada ayakta kal",
+                "details": "Zorluklara rağmen pes etmemeyi anlatır. İpucu: rüzgâra karşı duran ağaç gibi.",
+                "examples": [
+                    {"text": "She showed true grit during the match.", "translation": "Maç boyunca gerçek bir kararlılık gösterdi."}
+                ],
+                "image_queries": ["determined runner rain"],
+                "image_prompt": "A determined runner striding through warm evening rain",
+            }
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(payload)}}]},
+            )
+        if url == "https://api.openai.com/v1/images/generations":
+            import base64
+
+            fake_png = b"\x89PNG\r\n\x1a\n" + (b"X" * 700)
+            return httpx.Response(
+                200,
+                json={"data": [{"b64_json": base64.b64encode(fake_png).decode("ascii")}]},
+            )
+        if "api.openverse.org" in url:
+            return httpx.Response(200, json={"results": []})
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    res = enrichment_service.enrich_word(
+        "grit",
+        sentence="stand tall in the storm",
+        generate_ai_image=True,
+        client=client,
+    )
+    client.close()
+
+    assert res["status"] == "ok"
+    assert res["provider"] == "openai"
+    assert res["provider_label"] == "OpenAI (ChatGPT)"
+    assert res["meaning"] == "kararlılık, direnç"
+    assert seen_auth_headers == ["Bearer sk-proj-fake-openai-key"]
+    assert res["image_url"].startswith("/api/card-images/grit-")
+
+
+def test_enrich_word_with_anthropic_fenced_json_and_text_only_image_guard():
+    db.set_setting("ai_provider", "auto")
+    db.set_setting("ai_api_key", "sk-ant-api03-fake-claude")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://api.anthropic.com/v1/messages":
+            assert request.headers.get("x-api-key") == "sk-ant-api03-fake-claude"
+            assert request.headers.get("anthropic-version") == "2023-06-01"
+            fenced = (
+                "```json\n"
+                + json.dumps(
+                    {
+                        "meaning": "akışına bırakmak",
+                        "sentence_translation": "her şeyi akışına bırak",
+                        "details": "Kontrol etmeyi bırakıp rahatlamak anlamında kullanılır.",
+                        "examples": [
+                            {"text": "Just let go of the past.", "translation": "Geçmişi akışına bırak."}
+                        ],
+                        "image_queries": ["calm ocean horizon"],
+                    }
+                )
+                + "\n```"
+            )
+            return httpx.Response(
+                200,
+                json={"content": [{"type": "text", "text": fenced}]},
+            )
+        if "api.openverse.org" in url:
+            return httpx.Response(
+                200,
+                json={"results": [{"title": "Ocean", "thumbnail": "https://img.openverse.test/ocean.jpg"}]},
+            )
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    res = enrichment_service.enrich_word("let go", sentence="just let go", client=client)
+    client.close()
+
+    assert res["status"] == "ok"
+    assert res["provider"] == "anthropic"
+    assert res["provider_label"] == "Anthropic (Claude)"
+    assert res["meaning"] == "akışına bırakmak"
+    assert res["image_url"] == "https://img.openverse.test/ocean.jpg"
+
+    # Anthropic does not generate images -> endpoint returns a clear 400 message
+    deck = flashcard_service.create_deck("Claude Deck")
+    card = flashcard_service.add_card(deck["id"], "let go", sentence="just let go", meaning="akışına bırakmak")
+    with TestClient(app) as api_client:
+        r_img = api_client.post(f"/api/cards/{card['id']}/images/generate")
+        assert r_img.status_code == 400
+        assert "Anthropic (Claude)" in r_img.json()["detail"]
+
+
+def test_enrich_word_with_custom_ollama_no_api_key():
+    db.set_setting("ai_provider", "custom")
+    db.set_setting("ai_base_url", "http://localhost:11434/v1")
+    db.set_setting("ai_model", "llama3.1")
+    db.set_setting("ai_api_key", "")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "http://localhost:11434/v1/chat/completions":
+            assert "authorization" not in {k.lower() for k in request.headers.keys()}
+            body = json.loads(request.content.decode("utf-8"))
+            assert body["model"] == "llama3.1"
+            payload = {
+                "meaning": "parlamak, ışıldamak",
+                "sentence_translation": "karanlıkta parlıyorsun",
+                "details": "Fiziksel ya da mecazi olarak ışık saçmak anlamında.",
+                "examples": [{"text": "Stars gleam at night.", "translation": "Yıldızlar gece parlar."}],
+                "image_queries": ["starry night sky"],
+            }
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(payload)}}]},
+            )
+        if "api.openverse.org" in url:
+            return httpx.Response(200, json={"results": []})
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    res = enrichment_service.enrich_word("gleam", sentence="you gleam in the dark", client=client)
+    client.close()
+
+    assert res["status"] == "ok"
+    assert res["provider"] == "custom"
+    assert res["meaning"] == "parlamak, ışıldamak"
+
+
+def test_settings_api_multi_provider_and_test_ai_endpoint(monkeypatch):
+    with TestClient(app) as client:
+        s0 = client.get("/api/settings").json()
+        assert s0["has_ai_key"] is False
+        assert s0["ai_api_key"] == ""
+        assert any(p["id"] == "openai" for p in s0["ai_providers"])
+        assert any(p["id"] == "anthropic" for p in s0["ai_providers"])
+        assert any(p["id"] == "custom" for p in s0["ai_providers"])
+
+        # Save Groq key with auto-detection
+        s1 = client.put(
+            "/api/settings",
+            json={"ai_provider": "auto", "ai_api_key": "gsk_secret_test_key", "ai_model": "llama-3.3-70b-versatile"},
+        ).json()
+        assert s1["has_ai_key"] is True
+        assert s1["ai_api_key"] == ""
+        assert s1["ai_resolved_provider"] == "groq"
+        assert s1["ai_provider_label"] == "Groq"
+        assert s1["ai_supports_image"] is False
+        assert s1["ai_model"] == "llama-3.3-70b-versatile"
+
+        # Invalid provider & invalid base URL rejected
+        assert client.put("/api/settings", json={"ai_provider": "unknown_xyz"}).status_code == 422
+        assert client.put("/api/settings", json={"ai_base_url": "ftp://bad.url"}).status_code == 422
+
+        # Mock connection test endpoint
+        def fake_test(**kwargs):
+            return {
+                "status": "ok",
+                "provider": "openai",
+                "provider_label": "OpenAI (ChatGPT)",
+                "model": "gpt-4o-mini",
+                "message": "OpenAI (ChatGPT) bağlantısı başarılı! (Model: gpt-4o-mini)",
+            }
+
+        monkeypatch.setattr(enrichment_service, "test_ai_connection", fake_test)
+        r_test = client.post(
+            "/api/settings/test-ai",
+            json={"ai_provider": "auto", "ai_api_key": "sk-proj-test"},
+        )
+        assert r_test.status_code == 200
+        assert r_test.json()["status"] == "ok"
+        assert r_test.json()["provider"] == "openai"
+
+        # Clear key removes both ai_api_key and legacy gemini_api_key
+        s2 = client.put("/api/settings", json={"clear_ai_key": True}).json()
+        assert s2["has_ai_key"] is False
+        assert s2["has_gemini_key"] is False

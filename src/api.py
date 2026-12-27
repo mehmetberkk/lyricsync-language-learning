@@ -83,8 +83,20 @@ class SettingsPatch(BaseModel):
     spotify_client_id: str | None = None
     gemini_api_key: str | None = None
     clear_gemini_key: bool = False
+    ai_provider: str | None = None
+    ai_api_key: str | None = None
+    clear_ai_key: bool = False
+    ai_model: str | None = None
+    ai_base_url: str | None = None
     ai_auto_image: str | bool | None = None
     ai_auto_text: str | None = None
+
+
+class TestAiBody(BaseModel):
+    ai_provider: str | None = None
+    ai_api_key: str | None = None
+    ai_model: str | None = None
+    ai_base_url: str | None = None
 
 
 class PrepareBody(BaseModel):
@@ -441,8 +453,20 @@ def add_word_to_spotify_playlist(
 # ---------------------------------------------------------------------------
 
 @app.get("/api/youtube/search")
-def youtube_search(q: str = Query(..., min_length=1), limit: int = Query(12, ge=1, le=25)):
-    return youtube_service.search_youtube(q, limit=limit)
+def youtube_search(
+    q: str = Query(..., min_length=1),
+    limit: int = Query(12, ge=1, le=25),
+    duration_ms: int = Query(0, ge=0),
+    prefer_studio: bool = True,
+):
+    if duration_ms == 0 and prefer_studio:
+        return youtube_service.search_youtube(q, limit=limit)
+    return youtube_service.search_youtube(
+        q,
+        limit=limit,
+        target_duration_ms=duration_ms,
+        prefer_studio=prefer_studio,
+    )
 
 
 @app.get("/api/youtube/resolve")
@@ -460,17 +484,44 @@ def youtube_resolve(
     )
 
 
-@app.get("/api/youtube/alternative")
-def youtube_alternative(
+@app.get("/api/youtube/match")
+def youtube_match(
     artist: str = "",
     title: str = "",
+    duration_ms: int = Query(0, ge=0),
     exclude: str = "",
     limit: int = Query(8, ge=1, le=20),
 ):
     exclude_ids = [part.strip() for part in exclude.split(",") if part.strip()]
+    return youtube_service.match_track_video(
+        artist,
+        title,
+        duration_ms=duration_ms,
+        exclude_ids=exclude_ids,
+        limit=limit,
+    )
+
+
+@app.get("/api/youtube/alternative")
+def youtube_alternative(
+    artist: str = "",
+    title: str = "",
+    duration_ms: int = Query(0, ge=0),
+    exclude: str = "",
+    limit: int = Query(8, ge=1, le=20),
+):
+    exclude_ids = [part.strip() for part in exclude.split(",") if part.strip()]
+    if duration_ms == 0:
+        return youtube_service.find_embeddable_alternative(
+            artist,
+            title,
+            exclude_ids=exclude_ids,
+            limit=limit,
+        )
     return youtube_service.find_embeddable_alternative(
         artist,
         title,
+        duration_ms=duration_ms,
         exclude_ids=exclude_ids,
         limit=limit,
     )
@@ -514,10 +565,10 @@ def search_lyrics(
 
 @app.post("/api/lyrics/parse")
 def parse_lyrics(body: ParseLrcBody):
-    parsed = lrc_service.parse_lrc(body.lrc)
-    if not parsed:
+    lines = lrc_service.build_lines_from_lrc(body.lrc, body.duration_ms)
+    if not lines:
         return {"status": "no_lyrics", "message": "Geçerli zaman damgalı satır ([mm:ss.xx]) bulunamadı."}
-    return {"status": "ok", "lines": lrc_service.build_lines(parsed, body.duration_ms)}
+    return {"status": "ok", "lines": lines}
 
 
 # ---------------------------------------------------------------------------
@@ -526,15 +577,35 @@ def parse_lyrics(body: ParseLrcBody):
 
 def _public_settings() -> dict[str, Any]:
     raw = db.get_all_settings()
+    ai_cfg = enrichment_service.get_ai_config()
     has_gemini = bool(enrichment_service.get_gemini_api_key())
     raw["gemini_api_key"] = ""
+    raw["ai_api_key"] = ""
     raw["has_gemini_key"] = has_gemini
+    raw["has_ai_key"] = bool(ai_cfg["is_configured"])
+    raw["ai_provider"] = ai_cfg["configured_provider"]
+    raw["ai_resolved_provider"] = ai_cfg["provider"]
+    raw["ai_provider_label"] = ai_cfg["provider_label"]
+    raw["ai_supports_image"] = bool(ai_cfg["supports_image"])
+    raw["ai_model"] = ai_cfg["model"]
+    raw["ai_base_url"] = db.get_setting("ai_base_url", "") or ""
+    raw["ai_providers"] = enrichment_service.list_ai_providers()
     return raw
 
 
 @app.get("/api/settings")
 def get_settings():
     return _public_settings()
+
+
+@app.post("/api/settings/test-ai")
+def test_ai_settings(body: TestAiBody | None = None):
+    return enrichment_service.test_ai_connection(
+        provider=(body.ai_provider if body and body.ai_provider is not None else None),
+        api_key=(body.ai_api_key if body and body.ai_api_key else None),
+        model=(body.ai_model if body and body.ai_model is not None else None),
+        base_url=(body.ai_base_url if body and body.ai_base_url is not None else None),
+    )
 
 
 @app.put("/api/settings")
@@ -579,8 +650,32 @@ def update_settings(body: SettingsPatch):
     if body.spotify_client_id is not None:
         db.set_setting("spotify_client_id", body.spotify_client_id.strip())
 
+    if body.ai_provider is not None:
+        prov = body.ai_provider.lower().strip()
+        if prov not in enrichment_service.VALID_AI_PROVIDERS:
+            raise HTTPException(status_code=422, detail=f"Geçersiz AI sağlayıcı: {body.ai_provider}")
+        db.set_setting("ai_provider", prov)
+
+    if body.ai_model is not None:
+        db.set_setting("ai_model", body.ai_model.strip())
+
+    if body.ai_base_url is not None:
+        base_u = body.ai_base_url.strip()
+        if base_u and not (base_u.startswith("http://") or base_u.startswith("https://")):
+            raise HTTPException(status_code=422, detail="API Base URL 'http://' veya 'https://' ile başlamalıdır.")
+        db.set_setting("ai_base_url", base_u)
+
+    if body.clear_ai_key:
+        db.set_setting("ai_api_key", "")
+        db.set_setting("gemini_api_key", "")
+    elif body.ai_api_key is not None and body.ai_api_key.strip():
+        db.set_setting("ai_api_key", body.ai_api_key.strip())
+        db.set_setting("gemini_api_key", "")
+
     if body.clear_gemini_key:
         db.set_setting("gemini_api_key", "")
+        if enrichment_service.get_ai_config()["provider"] == "gemini":
+            db.set_setting("ai_api_key", "")
     elif body.gemini_api_key is not None and body.gemini_api_key.strip():
         db.set_setting("gemini_api_key", body.gemini_api_key.strip())
 
@@ -697,8 +792,7 @@ def get_exercise(exercise_id: int):
     ex = db.get_exercise(exercise_id)
     if not ex:
         raise HTTPException(status_code=404, detail="Alıştırma bulunamadı.")
-    parsed = lrc_service.parse_lrc(ex.get("synced_lrc") or "")
-    lines = lrc_service.build_lines(parsed, int(ex.get("duration_ms") or 0)) if parsed else []
+    lines = lrc_service.build_lines_from_lrc(ex.get("synced_lrc") or "", int(ex.get("duration_ms") or 0))
     return {**ex, "is_curated": bool(ex["is_curated"]), "is_favorite": bool(ex["is_favorite"]), "lines": lines}
 
 
@@ -924,10 +1018,19 @@ def generate_ai_image_for_card(card_id: int, body: GenerateCardImageBody | None 
     card = db.get_card(card_id)
     if card is None:
         raise HTTPException(status_code=404, detail="Kart bulunamadı.")
-    if not enrichment_service.get_gemini_api_key():
+    ai_cfg = enrichment_service.get_ai_config()
+    if not ai_cfg["is_configured"]:
         raise HTTPException(
             status_code=400,
-            detail="AI görsel üretmek için Ayarlar'dan Gemini API anahtarı ekleyin.",
+            detail="AI görsel üretmek için Ayarlar'dan bir AI API anahtarı (Gemini, OpenAI veya xAI) ekleyin.",
+        )
+    if not ai_cfg["supports_image"]:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{ai_cfg['provider_label']} yalnızca metin zenginleştirmeyi destekler. "
+                "AI görsel üretmek için Gemini, OpenAI veya xAI kullanabilir ya da ücretsiz görsel aramayı kullanabilirsiniz."
+            ),
         )
     img = enrichment_service.generate_card_image(
         word=card["word"],

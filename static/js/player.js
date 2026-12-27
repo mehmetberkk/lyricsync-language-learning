@@ -46,7 +46,9 @@ export class MediaController {
     this.pendingAutoplay = true;
     this.currentVideoId = null;
     this.playbackRate = 1.0;
-    this.ytPendingSeek = null; // { targetMs, expiresAt }
+    this.ytPendingSeek = null; // { fromMs, targetMs, startedAt, expiresAt, playing }
+    this.ytLoadingVideo = null; // { videoId, startedAt, prevMs }
+    this.ytClockAnchor = null; // { rawMs, at }
 
     // Spotify state
     this.spotifyAnchor = { progressMs: 0, at: performance.now() };
@@ -109,20 +111,34 @@ export class MediaController {
 
   /* ---------------- YouTube ---------------- */
 
-  loadYouTube(videoId, { autoplay = true } = {}) {
+  loadYouTube(videoId, { autoplay = true, startSeconds = 0 } = {}) {
     this.setSource("youtube");
+    const prevRawMs =
+      this.ytPlayer && this.ytReady && typeof this.ytPlayer.getCurrentTime === "function"
+        ? Math.max(0, Math.round(this.ytPlayer.getCurrentTime() * 1000))
+        : 0;
+    const startMs = Math.max(0, Math.round((Number(startSeconds) || 0) * 1000));
     this.currentVideoId = videoId;
     this.pendingVideoId = videoId;
     this.pendingAutoplay = autoplay;
+    this.isPlaying = false;
+    this.durationMs = 0;
     this.ytPendingSeek = null;
+    this.ytClockAnchor = null;
+    this.ytLoadingVideo = {
+      videoId,
+      startMs,
+      prevMs: prevRawMs,
+      startedAt: performance.now(),
+    };
     this.hideYouTubeError();
 
     if (this.ytPlayer && this.ytReady) {
       try {
         if (autoplay) {
-          this.ytPlayer.loadVideoById(videoId);
+          this.ytPlayer.loadVideoById({ videoId, startSeconds: startMs / 1000 });
         } else {
-          this.ytPlayer.cueVideoById(videoId);
+          this.ytPlayer.cueVideoById({ videoId, startSeconds: startMs / 1000 });
         }
         this.ytPlayer.setPlaybackRate(this.playbackRate);
       } catch (_e) {
@@ -162,16 +178,27 @@ export class MediaController {
             const dur = Math.round((ev.target.getDuration?.() || 0) * 1000);
             if (dur > 0) this.durationMs = dur;
             if (this.pendingVideoId && this.pendingVideoId !== initialVideoId) {
+              const sSec = (this.ytLoadingVideo?.startMs || 0) / 1000;
               if (this.pendingAutoplay) {
-                ev.target.loadVideoById(this.pendingVideoId);
+                ev.target.loadVideoById({ videoId: this.pendingVideoId, startSeconds: sSec });
               } else {
-                ev.target.cueVideoById(this.pendingVideoId);
+                ev.target.cueVideoById({ videoId: this.pendingVideoId, startSeconds: sSec });
               }
             }
           },
           onStateChange: (ev) => {
-            const YTState = window.YT?.PlayerState || { PLAYING: 1, PAUSED: 2, ENDED: 0 };
+            const YTState = window.YT?.PlayerState || { PLAYING: 1, PAUSED: 2, ENDED: 0, BUFFERING: 3, CUED: 5 };
+            const loadedId = ev.target.getVideoData?.()?.video_id || "";
+            if (
+              this.ytLoadingVideo &&
+              (!loadedId || loadedId === this.ytLoadingVideo.videoId) &&
+              (ev.data === YTState.PLAYING || ev.data === YTState.CUED || ev.data === YTState.PAUSED)
+            ) {
+              this.ytLoadingVideo = null;
+            }
             this.isPlaying = ev.data === YTState.PLAYING;
+            const rawMs = Math.max(0, Math.round((ev.target.getCurrentTime?.() || 0) * 1000));
+            this.ytClockAnchor = { rawMs, at: performance.now() };
             const dur = Math.round((ev.target.getDuration?.() || 0) * 1000);
             if (dur > 0) this.durationMs = dur;
             if (this.callbacks.onStateChange) {
@@ -180,6 +207,7 @@ export class MediaController {
           },
           onError: (ev) => {
             this.isPlaying = false;
+            this.ytLoadingVideo = null;
             this.showYouTubeError(ev.data);
             if (this.callbacks.onYouTubeError) {
               this.callbacks.onYouTubeError(ev.data);
@@ -254,8 +282,11 @@ export class MediaController {
 
   async _pollSpotify() {
     const seqAtStart = this.spotifyCommandSeq;
+    const reqStart = performance.now();
     try {
       const data = await apiFetch("/api/playback");
+      const reqEnd = performance.now();
+      const halfRtt = Math.min(400, Math.max(0, (reqEnd - reqStart) / 2));
       if (this.source !== "spotify") return;
       if (data.status === "rate_limited") {
         const retrySec = Number(data.retry_after || 5);
@@ -292,7 +323,7 @@ export class MediaController {
       this.durationMs = Number(data.track?.duration_ms || 0);
       this.spotifyAnchor = {
         progressMs: Number(data.progress_ms || 0),
-        at: performance.now(),
+        at: reqEnd - (this.isPlaying ? halfRtt : 0),
       };
 
       const track = data.track;
@@ -314,18 +345,54 @@ export class MediaController {
   /* ---------------- Shared Controls ---------------- */
 
   getPositionMs() {
+    const now = performance.now();
     if (this.source === "youtube") {
+      if (this.ytLoadingVideo) {
+        // Guard against stale getCurrentTime() from the previously loaded video while YouTube switches tracks
+        if (now - this.ytLoadingVideo.startedAt < 4000) {
+          const loadedId = this.ytPlayer?.getVideoData?.()?.video_id || "";
+          const rawCheck =
+            this.ytPlayer && this.ytReady && typeof this.ytPlayer.getCurrentTime === "function"
+              ? Math.max(0, Math.round(this.ytPlayer.getCurrentTime() * 1000))
+              : 0;
+          const switched =
+            loadedId === this.ytLoadingVideo.videoId &&
+            Math.abs(rawCheck - this.ytLoadingVideo.startMs) <= 2500;
+          if (!switched) {
+            return this.ytLoadingVideo.startMs;
+          }
+        }
+        this.ytLoadingVideo = null;
+      }
+
       if (this.ytPlayer && this.ytReady && typeof this.ytPlayer.getCurrentTime === "function") {
         const rawMs = Math.max(0, Math.round(this.ytPlayer.getCurrentTime() * 1000));
         if (this.ytPendingSeek) {
-          if (
-            performance.now() > this.ytPendingSeek.expiresAt ||
-            Math.abs(rawMs - this.ytPendingSeek.targetMs) <= 1500
-          ) {
+          const ps = this.ytPendingSeek;
+          const elapsed = now - ps.startedAt;
+          const movedFromOrigin =
+            Math.abs(ps.fromMs - ps.targetMs) <= 250 ||
+            Math.abs(rawMs - ps.fromMs) > 250 ||
+            elapsed > 400;
+          const landedNearTarget = Math.abs(rawMs - ps.targetMs) <= 650;
+          if (now > ps.expiresAt || (movedFromOrigin && landedNearTarget)) {
             this.ytPendingSeek = null;
+            this.ytClockAnchor = { rawMs, at: now };
           } else {
-            return this.ytPendingSeek.targetMs;
+            // Smoothly interpolate forward from targetMs if playing while YouTube completes seekTo
+            const drift = ps.playing ? Math.min(800, Math.round(elapsed * this.playbackRate)) : 0;
+            return ps.targetMs + drift;
           }
+        }
+
+        // Smooth interpolation between YouTube IFrame infoDelivery ticks (~250-500ms)
+        if (!this.ytClockAnchor || rawMs !== this.ytClockAnchor.rawMs) {
+          this.ytClockAnchor = { rawMs, at: now };
+        }
+        if (this.isPlaying) {
+          const interp = Math.min(450, Math.max(0, Math.round((now - this.ytClockAnchor.at) * this.playbackRate)));
+          const est = this.ytClockAnchor.rawMs + interp;
+          return this.durationMs > 0 ? Math.min(this.durationMs, est) : est;
         }
         return rawMs;
       }
@@ -334,13 +401,13 @@ export class MediaController {
     if (!this.isPlaying) {
       return this.spotifyAnchor.progressMs;
     }
-    const elapsed = performance.now() - this.spotifyAnchor.at;
+    const elapsed = now - this.spotifyAnchor.at;
     const est = this.spotifyAnchor.progressMs + elapsed;
     return this.durationMs > 0 ? Math.min(this.durationMs, Math.round(est)) : Math.round(est);
   }
 
   getDurationMs() {
-    if (this.source === "youtube" && this.ytPlayer && this.ytReady && typeof this.ytPlayer.getDuration === "function") {
+    if (this.source === "youtube" && !this.ytLoadingVideo && this.ytPlayer && this.ytReady && typeof this.ytPlayer.getDuration === "function") {
       const d = Math.round(this.ytPlayer.getDuration() * 1000);
       if (d > 0) this.durationMs = d;
     }
@@ -351,9 +418,19 @@ export class MediaController {
     if (this.source === "youtube") {
       if (this.ytPlayer && this.ytReady) {
         try {
+          const now = performance.now();
           if (positionMs !== null && positionMs >= 0) {
-            this.ytPendingSeek = { targetMs: Math.round(positionMs), expiresAt: performance.now() + 1000 };
-            this.ytPlayer.seekTo(positionMs / 1000, true);
+            const fromMs = Math.max(0, Math.round((this.ytPlayer.getCurrentTime?.() || 0) * 1000));
+            const target = Math.round(positionMs);
+            this.ytPendingSeek = {
+              fromMs,
+              targetMs: target,
+              startedAt: now,
+              expiresAt: now + 2500,
+              playing: true,
+            };
+            this.ytClockAnchor = { rawMs: target, at: now };
+            this.ytPlayer.seekTo(target / 1000, true);
           }
           this.ytPlayer.playVideo();
           this.isPlaying = true;
@@ -461,7 +538,18 @@ export class MediaController {
     if (this.source === "youtube") {
       if (this.ytPlayer && this.ytReady) {
         try {
-          this.ytPendingSeek = { targetMs: target, expiresAt: performance.now() + 1000 };
+          const now = performance.now();
+          const fromMs = Math.max(0, Math.round((this.ytPlayer.getCurrentTime?.() || 0) * 1000));
+          const willPlay = Boolean(ensurePlaying || this.isPlaying);
+          this.ytLoadingVideo = null;
+          this.ytPendingSeek = {
+            fromMs,
+            targetMs: target,
+            startedAt: now,
+            expiresAt: now + 2500,
+            playing: willPlay,
+          };
+          this.ytClockAnchor = { rawMs: target, at: now };
           this.ytPlayer.seekTo(target / 1000, true);
           if (ensurePlaying) {
             this.ytPlayer.playVideo();
@@ -529,9 +617,18 @@ export class MediaController {
     if (this.source === "youtube") {
       if (this.ytPlayer && this.ytReady) {
         try {
+          const now = performance.now();
+          const fromMs = Math.max(0, Math.round((this.ytPlayer.getCurrentTime?.() || 0) * 1000));
           this.ytPlayer.pauseVideo();
           this.ytPlayer.seekTo(0, true);
-          this.ytPendingSeek = { targetMs: 0, expiresAt: performance.now() + 1000 };
+          this.ytPendingSeek = {
+            fromMs,
+            targetMs: 0,
+            startedAt: now,
+            expiresAt: now + 2000,
+            playing: false,
+          };
+          this.ytClockAnchor = { rawMs: 0, at: now };
           this.isPlaying = false;
           if (this.callbacks.onStateChange) {
             this.callbacks.onStateChange({ isPlaying: false, ended: false });

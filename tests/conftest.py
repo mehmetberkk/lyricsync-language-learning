@@ -15,6 +15,18 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     test_db = tmp_path / "test.db"
     monkeypatch.setattr(db, "DB_PATH", test_db)
     monkeypatch.delenv("SPOTIFY_CLIENT_ID", raising=False)
+    for env_key in (
+        "AI_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GROQ_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "XAI_API_KEY",
+        "MISTRAL_API_KEY",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
 
     db.reset_connection()
     db.init()

@@ -210,3 +210,43 @@ def test_get_lyrics_fallback_search_succeeds_after_404():
     assert res["lines"][0]["text"] == "I used to rule the world"
     assert paths == ["/api/get", "/api/search"]
     client.close()
+
+
+def test_build_lines_from_lrc_respects_empty_stop_markers():
+    raw = (
+        "[00:10.00]Verse one ends here\n"
+        "[00:14.50]\n"
+        "[00:45.00]Verse two after instrumental\n"
+        "[00:50.00]\n"
+    )
+    lines = lrc_service.build_lines_from_lrc(raw, duration_ms=180000)
+    assert len(lines) == 2
+    assert lines[0]["start_ms"] == 10000
+    assert lines[0]["end_ms"] == 14500  # capped by instrumental stop marker, not 45000!
+    assert lines[1]["start_ms"] == 45000
+    assert lines[1]["end_ms"] == 50000  # capped by outro stop marker, not 180000!
+
+
+def test_pick_best_search_match_handles_punctuation_and_swapped_metadata():
+    candidates = [
+        {
+            "artistName": "Other Band",
+            "trackName": "Starburster (Live)",
+            "duration": 260,
+            "syncedLyrics": "[00:01.00]Wrong",
+        },
+        {
+            "artistName": "Fontaines D.C.",
+            "trackName": "Starburster",
+            "duration": 221,
+            "syncedLyrics": "[00:18.00]It may feel bad",
+        },
+    ]
+    best1 = lrc_service._pick_best_search_match(candidates, 222, artist="Fontaines DC", title="Starburster")
+    assert best1 is not None
+    assert best1["artistName"] == "Fontaines D.C."
+
+    # Even if artist & title were reversed in YouTube title
+    best2 = lrc_service._pick_best_search_match(candidates, 222, artist="Starburster", title="Fontaines DC")
+    assert best2 is not None
+    assert best2["artistName"] == "Fontaines D.C."
