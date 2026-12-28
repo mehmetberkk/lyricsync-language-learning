@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import io
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -16,13 +17,15 @@ import httpx
 import uvicorn
 
 from src.api import app
+from src.paths import DATA_DIR, RESOURCE_DIR, STATIC_DIR, is_frozen
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = RESOURCE_DIR
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8888
-LOG_FILE = BASE_DIR / "data" / "app.log"
-ICON_ICO = BASE_DIR / "static" / "icon.ico"
-ICON_PNG = BASE_DIR / "static" / "icon.png"
+LOG_FILE = DATA_DIR / "app.log"
+WEBVIEW_STORAGE_DIR = DATA_DIR / "webview_data"
+ICON_ICO = STATIC_DIR / "icon.ico"
+ICON_PNG = STATIC_DIR / "icon.png"
 APP_USER_MODEL_ID = "LyricSyncStudio.Desktop.App"
 
 
@@ -55,6 +58,52 @@ def _is_port_in_use(host: str, port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.5)
         return sock.connect_ex((host, port)) == 0
+
+
+def _is_lyricsync_running(host: str, port: int) -> bool:
+    try:
+        resp = httpx.get(f"http://{host}:{port}/api/health", timeout=0.6)
+        return resp.status_code == 200 and bool(resp.json().get("ok"))
+    except Exception:
+        return False
+
+
+def _focus_existing_window(title: str = "LyricSync Studio") -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, title)
+        if not hwnd:
+            return False
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
+def _show_error_dialog(title: str, message: str) -> None:
+    """Show a native dialog when running as a windowless desktop executable."""
+    if not is_frozen():
+        return
+    try:
+        if sys.platform == "win32":
+            ctypes.windll.user32.MessageBoxW(0, message, title, 0x10)
+        elif sys.platform == "darwin":
+            safe_msg = message.replace('"', '\\"')
+            safe_title = title.replace('"', '\\"')
+            subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    f'display alert "{safe_title}" message "{safe_msg}" as critical',
+                ],
+                check=False,
+                timeout=10,
+            )
+    except Exception:
+        pass
 
 
 def _create_loopback_sockets(host: str, port: int) -> list[socket.socket] | None:
@@ -267,17 +316,36 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--desktop", action="store_true", help="Masaüstü uygulamasında aç (varsayılan)")
     args = parser.parse_args(argv)
 
-    server, thread = start_server(host=args.host, port=args.port)
-    if not wait_until_ready(host=args.host, port=args.port, timeout=10.0):
-        stop_server(server, thread)
-        print("Hata: Sunucu zamanında başlatılamadı.", file=sys.stderr)
-        raise SystemExit(1)
-
     # Use `localhost` for UI origin so YouTube IFrame embeds allow music videos
     # (YouTube rejects copyrighted music embeds when Referer is raw IP `127.0.0.1`),
     # while Spotify OAuth callback stays on `http://127.0.0.1:8888/callback`.
     ui_host = "localhost" if args.host == "127.0.0.1" else args.host
     url = f"http://{ui_host}:{args.port}"
+
+    if not args.no_browser and _is_port_in_use(args.host, args.port) and _is_lyricsync_running(args.host, args.port):
+        if args.web or not _focus_existing_window():
+            webbrowser.open(url)
+        return
+
+    try:
+        server, thread = start_server(host=args.host, port=args.port)
+    except SystemExit:
+        _show_error_dialog(
+            "LyricSync Studio",
+            f"Port {args.port} zaten başka bir uygulama tarafından kullanılıyor.\n\n"
+            "Lütfen portu kullanan uygulamayı kapatıp LyricSync Studio'yu tekrar açın.",
+        )
+        raise
+
+    if not wait_until_ready(host=args.host, port=args.port, timeout=10.0):
+        stop_server(server, thread)
+        print("Hata: Sunucu zamanında başlatılamadı.", file=sys.stderr)
+        _show_error_dialog(
+            "LyricSync Studio",
+            "Yerel sunucu zamanında başlatılamadı. Lütfen uygulamayı tekrar açın.",
+        )
+        raise SystemExit(1)
+
     print(f"LyricSync Studio çalışıyor -> {url}")
 
     use_desktop = not args.web and not args.no_browser
@@ -302,7 +370,12 @@ def main(argv: list[str] | None = None) -> None:
             window = webview.create_window("LyricSync Studio", url, **window_kwargs)
             win_api.attach(window)
 
-            start_kwargs: dict[str, object] = {}
+            start_kwargs: dict[str, object] = {"private_mode": False}
+            try:
+                WEBVIEW_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+                start_kwargs["storage_path"] = str(WEBVIEW_STORAGE_DIR)
+            except Exception:
+                pass
             if is_windows:
                 def _on_start():
                     win_api.apply_working_area_maximize()

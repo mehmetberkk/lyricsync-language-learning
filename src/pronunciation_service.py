@@ -21,9 +21,10 @@ from urllib.parse import quote
 import httpx
 
 from src.dictation_engine import normalize
+from src.paths import DATA_DIR, RESOURCE_DIR
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-TTS_CACHE_DIR = BASE_DIR / "data" / "tts_cache"
+BASE_DIR = RESOURCE_DIR
+TTS_CACHE_DIR = DATA_DIR / "tts_cache"
 
 CAMBRIDGE_ENTRY_URL = "https://dictionary.cambridge.org/dictionary/english/{slug}"
 CAMBRIDGE_BASE_URL = "https://dictionary.cambridge.org"

@@ -28,8 +28,9 @@ from src import (
     youtube_service,
 )
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-STATIC_DIR = BASE_DIR / "static"
+from src.paths import RESOURCE_DIR, STATIC_DIR
+
+BASE_DIR = RESOURCE_DIR
 
 VALID_MODES = {"write", "choice", "karaoke"}
 VALID_DIFFICULTIES = {"beginner", "intermediate", "advanced", "expert"}
@@ -45,7 +46,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="LyricSync Studio", version="2.0.0", lifespan=lifespan)
 
-STATIC_DIR.mkdir(parents=True, exist_ok=True)
+if not STATIC_DIR.exists():
+    STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 

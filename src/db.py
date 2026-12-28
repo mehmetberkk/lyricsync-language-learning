@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-DB_PATH: Path | str = Path("data/app.db")
+from src.paths import DATA_DIR
+
+DB_PATH: Path | str = DATA_DIR / "app.db"
 
 DEFAULT_SETTINGS: dict[str, str] = {
     "mode": "write",

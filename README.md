@@ -6,75 +6,44 @@
 
 ---
 
-## 3 Adımda Süper Kolay Kurulum
+## Tek Tıkla Kolay Kurulum (Python veya Git Gerekmez!)
 
-Kodlama veya Git bilmene gerek yok. Windows ve macOS için aşağıdaki 3 adımı takip etmen yeterli:
+Kodlama, Python veya Git bilmene hiç gerek yok. **[GitHub Releases](https://github.com/mehmetberkk/lyricsync-language-learning/releases/latest)** sayfasından işletim sistemine uygun tek dosyayı indirip kurman yeterli:
 
----
+### Windows (10 / 11)
+1. **[Son Sürümü İndir (Releases)](https://github.com/mehmetberkk/lyricsync-language-learning/releases/latest)** sayfasına git.
+2. **Assets** bölümünden **`LyricSync-Studio-Setup-v...-Windows.exe`** dosyasına tıkla ve indir.
+3. İnen kurulum dosyasına çift tıkla → **İleri → Kur → Bitti**.
+4. Masaüstü ve Başlat Menüsü kısayolu otomatik oluşur ve **LyricSync Studio** hemen açılır! *(Yönetici izni bile gerekmez.)*
 
-### Windows İçin Kurulum
+> **Windows SmartScreen uyarısı çıkarsa:** Uygulama ücretsiz ve açık kaynaklı olduğu için ücretli dijital imza sertifikası yoktur. *"Windows kişisel bilgisayarınızı korudu"* ekranında **Ek bilgi → Yine de çalıştır** seçeneğine tıklayarak kurulumu başlatabilirsin.
 
-#### Adım 1: Python’u Kur (Sadece 1 Kez)
-Bilgisayarında Python yoksa indirip kur:
-1. [python.org/downloads](https://www.python.org/downloads/) adresine gir ve sarı **Download Python** düğmesine bas.
-2. İndirdiğin kurulum dosyasını aç.
-3. **ÇOK ÖNEMLİ:** Açılan ilk ekranın en altındaki **`Add python.exe to PATH`** kutucuğunu **mutlaka işaretle**, ardından **Install Now**’a bas.
+### macOS
+1. **[Son Sürümü İndir (Releases)](https://github.com/mehmetberkk/lyricsync-language-learning/releases/latest)** sayfasına git.
+2. **Apple Silicon (M1 / M2 / M3 / M4)** Mac kullanıyorsan **`LyricSync-Studio-v...-macOS-AppleSilicon.dmg`**, **Intel** Mac kullanıyorsan **`LyricSync-Studio-v...-macOS-Intel.dmg`** dosyasını indir.
+3. İnen `.dmg` dosyasını aç ve **LyricSync Studio** simgesini **Applications** klasörüne sürükle.
 
-#### Adım 2: Uygulamayı İndir
-- **En Kolay Yol (ZIP ile — Git gerekmez):**
-  1. Bu GitHub sayfasında sağ üstteki yeşil **`<> Code`** düğmesine tıkla.
-  2. **`Download ZIP`** seçeneğine bas.
-  3. İnen `.zip` dosyasına sağ tıkla → **`Tümünü Ayıkla...` (Extract All)** diyerek bir klasöre çıkar (ör. Masaüstü veya Belgeler).
-- **Alternatif (Git kullananlar için):**
-  ```powershell
-  git clone https://github.com/mehmetberkk/lyricsync-language-learning.git
-  cd lyricsync-language-learning
-  ```
-
-#### Adım 3: Logolu Uygulamaya Çift Tıkla ve Başlat!
-Çıkardığın klasörün içindeki logolu **`LyricSync Studio.exe`** dosyasına (veya `start.bat` dosyasına) **çift tıkla**:
-
-```text
-LyricSync Studio.exe
-```
-
-- **İlk açılışta** gerekli Python paketlerini otomatik kurar (yaklaşık 30–60 saniye sürer) ve **LyricSync Studio** masaüstü penceresini kendiliğinden açar.
-- **Sonraki açılışlarda** logolu **`LyricSync Studio.exe`** dosyasına çift tıklaman yeterli — hiçbir siyah pencere açılmadan saniyeler içinde açılır! *(İstersen masaüstüne kısayol oluşturup görev çubuğuna da sabitleyebilirsin.)*
+> **macOS Gatekeeper uyarısı çıkarsa:** İlk açılışta *"geliştirici doğrulanamadı"* derse uygulamaya **Sağ Tık → Aç → Aç** de (veya Terminal'de `xattr -cr "/Applications/LyricSync Studio.app"` çalıştır).
 
 ---
 
-### macOS İçin Kurulum
+<details>
+<summary><strong>Alternatif: Kaynak Koddan / Python ile Kurulum (Windows, macOS, Linux)</strong></summary>
 
-#### Adım 1: Python 3’ü Kur (Yoksa, Sadece 1 Kez)
-Mac’inde Python 3 yoksa [python.org/downloads](https://www.python.org/downloads/) adresinden macOS kurulum dosyasını indirip kur (veya Homebrew varsa Terminal’de `brew install python`).
+### Windows (Kaynak Kod)
 
-#### Adım 2: Uygulamayı İndir
-- GitHub’da yeşil **`<> Code`** → **`Download ZIP`** indir ve ZIP’e çift tıklayarak klasörü aç (veya `git clone https://github.com/mehmetberkk/lyricsync-language-learning.git`).
+1. [python.org/downloads](https://www.python.org/downloads/) adresinden Python 3.11+ kur (kurulumda **`Add python.exe to PATH`** kutucuğunu işaretle).
+2. Sağ üstteki yeşil **`<> Code` → `Download ZIP`** indirip klasöre çıkar (veya `git clone https://github.com/mehmetberkk/lyricsync-language-learning.git`).
+3. Klasördeki **`LyricSync Studio.exe`** veya **`start.bat`** dosyasına çift tıkla. İlk açılışta paketleri otomatik kurar ve açılır.
 
-#### Adım 3: Başlat!
-1. **Terminal** uygulamasını aç, `cd ` yazıp indirdiğin klasörü Terminal penceresinin içine sürükleyip **Enter**’a bas.
-2. Şu tek komutu yapıştırıp **Enter**’a bas:
+### macOS & Linux (Kaynak Kod)
+
+1. Python 3.11+ kur ([python.org/downloads](https://www.python.org/downloads/) veya `brew install python`).
+2. Projeyi indir/klonla ve Terminal'de klasörün içinde çalıştır:
    ```bash
    bash start-mac.command
    ```
-- **İlk açılışta** sanal ortamı (`.venv`) ve gerekli paketleri otomatik kurar, ardından **LyricSync Studio**’yu yerel macOS penceresinde (veya gerekirse otomatik olarak Safari/Chrome’da `http://localhost:8888` adresinde) açar.
-- **Finder’dan çift tıklayarak açmak istersen** (sadece 1 kez izin ver):
-  ```bash
-  chmod +x start-mac.command
-  ```
-  Bundan sonra klasördeki **`start-mac.command`** dosyasına çift tıklayarak açabilirsin!
-
-<details>
-<summary><strong>Linux Kurulumu (Tıkla ve Aç)</strong></summary>
-
-Terminalde proje klasörüne girip şu komutu çalıştırın:
-```bash
-bash start-mac.command
-```
-veya tarayıcı modunda açmak için:
-```bash
-bash start-mac.command --web
-```
+   Tarayıcı modunda açmak için: `bash start-mac.command --web`
 
 </details>
 
@@ -170,7 +139,9 @@ Uygulama hiçbir API anahtarı olmadan ücretsiz sözlük + çeviri + fotoğraf 
 - **Bir YouTube videosu gömülü oynatmaya kapalı hatası verirse:**
   Uygulama artık otomatik olarak `http://localhost:8888` üzerinden açılır ve gömülmeye kapalı nadir videolarda kendiliğinden **gömülebilir alternatif video** arar. İstersen video üzerindeki **Gömülebilir Alternatif Bul** veya **YouTube’da Aç** düğmesini de kullanabilirsin.
 - **Tüm verilerim nerede saklanıyor?**
-  Ayarların, kelime kartların, skorların ve önbelleklerin yalnızca kendi bilgisayarındaki `data/app.db` dosyasında saklanır; hiçbir sunucuya gönderilmez.
+  Ayarların, kelime kartların, skorların ve önbelleklerin yalnızca kendi bilgisayarında saklanır; hiçbir sunucuya gönderilmez.
+  - **Kurulum (Releases) sürümünde:** Windows'ta `%APPDATA%\LyricSync Studio\app.db`, macOS'ta `~/Library/Application Support/LyricSync Studio/app.db` (böylece uygulamayı güncellediğinde verilerin korunur).
+  - **Kaynak koddan çalıştırıldığında:** proje klasöründeki `data/app.db`.
 
 ---
 

@@ -1,0 +1,282 @@
+name: Build & Publish Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.1.0)"
+        required: true
+        default: "v2.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Run Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run pytest
+        run: pytest -v
+
+  build-windows:
+    name: Build Windows Installer (.exe)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Resolve version
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart("v")
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r packaging/requirements-build.txt
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build Windows app and installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1 -Version "${{ steps.meta.outputs.version }}" -PythonExe "python"
+
+      - name: Smoke-test standalone Windows executable
+        shell: pwsh
+        run: |
+          $dataDir = Join-Path $env:RUNNER_TEMP "lyricsync-smoke-win"
+          New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+          $env:LYRICSYNC_DATA_DIR = $dataDir
+          $exe = Resolve-Path "dist\LyricSync Studio\LyricSync Studio.exe"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--no-browser", "--port", "18888" -PassThru
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 500
+              if ($proc.HasExited) {
+                throw "Executable exited prematurely with code $($proc.ExitCode)"
+              }
+              try {
+                $health = Invoke-RestMethod "http://127.0.0.1:18888/api/health" -TimeoutSec 2
+                if ($health.ok -eq $true) {
+                  $ready = $true
+                  break
+                }
+              } catch {}
+            }
+            if (-not $ready) {
+              throw "Standalone executable did not become healthy within 20s"
+            }
+            $html = Invoke-WebRequest "http://localhost:18888/" -UseBasicParsing -TimeoutSec 5
+            if ($html.StatusCode -ne 200 -or $html.Content -notmatch "LyricSync") {
+              throw "Index page failed smoke test"
+            }
+            $exercises = Invoke-RestMethod "http://localhost:18888/api/exercises" -TimeoutSec 5
+            if (-not $exercises.exercises -or $exercises.exercises.Count -lt 10) {
+              throw "Curated exercises were not seeded properly"
+            }
+            if (-not (Test-Path (Join-Path $dataDir "app.db"))) {
+              throw "Expected SQLite DB inside LYRICSYNC_DATA_DIR"
+            }
+            Write-Host "Windows smoke test passed! Exercises seeded: $($exercises.exercises.Count)"
+          } finally {
+            if ($proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Milliseconds 500
+            }
+          }
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/release/LyricSync-Studio-Setup-v*-Windows.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS DMG (${{ matrix.arch }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: AppleSilicon
+          - os: macos-15-intel
+            arch: Intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Resolve version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r packaging/requirements-build.txt
+
+      - name: Build macOS .app and .dmg
+        run: |
+          bash packaging/build_macos.sh "${{ steps.meta.outputs.version }}" "${{ matrix.arch }}"
+
+      - name: Smoke-test standalone macOS .app
+        run: |
+          DATA_DIR="$RUNNER_TEMP/lyricsync-smoke-mac"
+          mkdir -p "$DATA_DIR"
+          LYRICSYNC_DATA_DIR="$DATA_DIR" "dist/LyricSync Studio.app/Contents/MacOS/LyricSync Studio" --no-browser --port 18889 &
+          APP_PID=$!
+          trap 'kill "$APP_PID" 2>/dev/null || true' EXIT
+
+          READY=0
+          for i in $(seq 1 40); do
+            sleep 0.5
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "ERROR: macOS app exited prematurely" >&2
+              exit 1
+            fi
+            if curl -fsS "http://127.0.0.1:18889/api/health" | grep -q '"ok":true'; then
+              READY=1
+              break
+            fi
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "ERROR: macOS app did not become healthy within 20s" >&2
+            exit 1
+          fi
+          curl -fsS "http://localhost:18889/" | grep -q "LyricSync"
+          curl -fsS "http://localhost:18889/api/exercises" | grep -q '"exercises"'
+          test -f "$DATA_DIR/app.db"
+          echo "macOS (${{ matrix.arch }}) smoke test passed!"
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg-${{ matrix.arch }}
+          path: dist/release/LyricSync-Studio-v*-macOS-*.dmg
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Download built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum LyricSync-Studio-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Write release notes
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          cat <<EOF > release-notes.md
+          ## Tek Tıkla Kurulum — Python veya Git Gerekmez!
+
+          Aşağıdaki **Assets** bölümünden işletim sistemine uygun kurulum dosyasını indir ve aç:
+
+          ### Windows (10 / 11 — 64-bit)
+          1. **\`LyricSync-Studio-Setup-v${VER}-Windows.exe\`** dosyasına tıkla ve indir.
+          2. İnen dosyaya çift tıkla → **İleri → Kur → Bitti**.
+          3. Masaüstü ve Başlat Menüsü kısayolu otomatik eklenir ve **LyricSync Studio** hemen açılır!
+          > **Not (Windows SmartScreen):** Uygulama açık kaynaklı olduğu ve ücretli dijital imza sertifikası bulunmadığı için ilk çalıştırmada *"Windows kişisel bilgisayarınızı korudu"* uyarısı çıkabilir. **Ek bilgi → Yine de çalıştır** diyerek güvenle kurabilirsin.
+
+          ### macOS
+          - **Apple Silicon (M1 / M2 / M3 / M4):** **\`LyricSync-Studio-v${VER}-macOS-AppleSilicon.dmg\`** dosyasını indir.
+          - **Intel Mac:** **\`LyricSync-Studio-v${VER}-macOS-Intel.dmg\`** dosyasını indir.
+          - İnen \`.dmg\` dosyasını aç ve **LyricSync Studio** simgesini **Applications** klasörüne sürükle.
+          > **Not (macOS Gatekeeper):** İlk açılışta *"geliştirici doğrulanamadı"* uyarısı çıkarsa uygulamaya **Sağ Tık → Aç → Aç** de (veya Terminal'de \`xattr -cr "/Applications/LyricSync Studio.app"\` çalıştır).
+
+          ---
+
+          ### Neler Dahil?
+          - YouTube + Spotify senkron şarkı sözü dikte oyunu (Yaz, 4 Şık, Karaoke; Rahat & Arcade)
+          - Anlık sözlük, insan/nöral telaffuz sesi (Cambridge + Free Dictionary + Google Neural TTS) ve bağlama duyarlı görsel arama
+          - Görselli kelime kartları, 5 kutulu Aralıklı Tekrar (SRS) ve akıllı Türkçe anlam Quiz oyunu
+          - İsteğe bağlı Spotify çalma listesi senkronu ve çoklu AI sağlayıcı desteği (Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, Mistral, Ollama)
+          - Tüm verilerin yalnızca kendi bilgisayarında saklanır (güncellemelerde kelime kartların ve ayarların korunur).
+          EOF
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "LyricSync Studio $TAG" --notes-file release-notes.md --latest
+          else
+            gh release create "$TAG" release-assets/* \
+              --target "${{ github.sha }}" \
+              --title "LyricSync Studio $TAG" \
+              --notes-file release-notes.md \
+              --latest
+          fi

@@ -21,9 +21,10 @@ import httpx
 
 from src import db
 from src.dictation_engine import normalize
+from src.paths import DATA_DIR, RESOURCE_DIR
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-CARD_IMAGES_DIR = BASE_DIR / "data" / "card_images"
+BASE_DIR = RESOURCE_DIR
+CARD_IMAGES_DIR = DATA_DIR / "card_images"
 
 GEMINI_MODELS = (
     "gemini-flash-latest",

@@ -448,3 +448,43 @@ def test_desktop_window_api_custom_chrome_matches_platform(monkeypatch: pytest.M
     assert win_api.uses_custom_chrome() == {"custom": True}
     monkeypatch.setattr(app_main.sys, "platform", "darwin")
     assert win_api.uses_custom_chrome() == {"custom": False}
+
+
+def test_paths_resolution_source_frozen_and_override(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    from src import paths
+
+    monkeypatch.delenv("LYRICSYNC_DATA_DIR", raising=False)
+    monkeypatch.delattr(paths.sys, "frozen", raising=False)
+    monkeypatch.delattr(paths.sys, "_MEIPASS", raising=False)
+
+    assert paths.is_frozen() is False
+    assert (paths.get_resource_dir() / "static").is_dir()
+    assert paths.get_data_dir().name == "data"
+
+    # Explicit env override wins in both source and frozen modes
+    custom_dir = tmp_path / "custom-data"
+    monkeypatch.setenv("LYRICSYNC_DATA_DIR", str(custom_dir))
+    assert paths.get_data_dir() == custom_dir.resolve()
+    monkeypatch.delenv("LYRICSYNC_DATA_DIR", raising=False)
+
+    # Frozen Windows mode uses _MEIPASS for resources and APPDATA for user data
+    bundle_dir = tmp_path / "meipass"
+    bundle_dir.mkdir()
+    appdata_dir = tmp_path / "appdata"
+    monkeypatch.setattr(paths.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(paths.sys, "_MEIPASS", str(bundle_dir), raising=False)
+    monkeypatch.setattr(paths.sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(appdata_dir))
+    assert paths.is_frozen() is True
+    assert paths.get_resource_dir() == bundle_dir.resolve()
+    assert paths.get_data_dir() == appdata_dir / paths.APP_DIR_NAME
+
+    # Frozen macOS mode uses ~/Library/Application Support/LyricSync Studio
+    monkeypatch.setattr(paths.sys, "platform", "darwin")
+    assert paths.get_data_dir().parts[-3:] == ("Library", "Application Support", paths.APP_DIR_NAME)
+
+    # Frozen Linux mode respects XDG_DATA_HOME
+    xdg_dir = tmp_path / "xdg"
+    monkeypatch.setattr(paths.sys, "platform", "linux")
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_dir))
+    assert paths.get_data_dir() == xdg_dir / paths.APP_DIR_NAME
