@@ -20,7 +20,7 @@ Kodlama, Python veya Git bilmene hiç gerek yok. **[GitHub Releases](https://git
 
 ### macOS
 1. **[Son Sürümü İndir (Releases)](https://github.com/mehmetberkk/lyricsync-language-learning/releases/latest)** sayfasına git.
-2. **Apple Silicon (M1 / M2 / M3 / M4)** Mac kullanıyorsan **`LyricSync-Studio-v...-macOS-AppleSilicon.dmg`**, **Intel** Mac kullanıyorsan **`LyricSync-Studio-v...-macOS-Intel.dmg`** dosyasını indir.
+2. **Apple Silicon (M1 / M2 / M3 / M4)** Mac kullanıyorsan **`LyricSync-Studio-v...-macOS-AppleSilicon.dmg`** (varsa, yoksa Rosetta 2 ile uyumlu **`macOS-Intel.dmg`**), **Intel** Mac kullanıyorsan **`LyricSync-Studio-v...-macOS-Intel.dmg`** dosyasını indir.
 3. İnen `.dmg` dosyasını aç ve **LyricSync Studio** simgesini **Applications** klasörüne sürükle.
 
 > **macOS Gatekeeper uyarısı çıkarsa:** İlk açılışta *"geliştirici doğrulanamadı"* derse uygulamaya **Sağ Tık → Aç → Aç** de (veya Terminal'de `xattr -cr "/Applications/LyricSync Studio.app"` çalıştır).

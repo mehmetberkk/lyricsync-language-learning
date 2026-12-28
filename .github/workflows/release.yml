@@ -11,6 +11,10 @@ on:
         required: true
         default: "v2.1.0"
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -34,9 +38,75 @@ jobs:
       - name: Run pytest
         run: pytest -v
 
-  build-windows:
-    name: Build Windows Installer (.exe)
+  prepare-release:
+    name: Create / Update GitHub Release
     needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Write release notes
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          cat <<EOF > release-notes.md
+          ## Tek Tıkla Kurulum — Python veya Git Gerekmez!
+
+          Aşağıdaki **Assets** bölümünden işletim sistemine uygun kurulum dosyasını indir ve aç:
+
+          ### Windows (10 / 11 — 64-bit)
+          1. **\`LyricSync-Studio-Setup-v${VER}-Windows.exe\`** dosyasına tıkla ve indir.
+          2. İnen dosyaya çift tıkla → **İleri → Kur → Bitti**.
+          3. Masaüstü ve Başlat Menüsü kısayolu otomatik eklenir ve **LyricSync Studio** hemen açılır! *(Yönetici izni gerekmez.)*
+          > **Not (Windows SmartScreen):** Uygulama açık kaynaklı olduğu ve ücretli dijital imza sertifikası bulunmadığı için ilk çalıştırmada *"Windows kişisel bilgisayarınızı korudu"* uyarısı çıkabilir. **Ek bilgi → Yine de çalıştır** diyerek güvenle kurabilirsin.
+
+          ### macOS
+          - **Apple Silicon (M1 / M2 / M3 / M4):** Varsa **\`LyricSync-Studio-v${VER}-macOS-AppleSilicon.dmg\`** dosyasını (yoksa Rosetta 2 ile çalışan **\`LyricSync-Studio-v${VER}-macOS-Intel.dmg\`** dosyasını) indir.
+          - **Intel Mac:** **\`LyricSync-Studio-v${VER}-macOS-Intel.dmg\`** dosyasını indir.
+          - İnen \`.dmg\` dosyasını aç ve **LyricSync Studio** simgesini **Applications** klasörüne sürükle.
+          > **Not (macOS Gatekeeper):** İlk açılışta *"geliştirici doğrulanamadı"* uyarısı çıkarsa uygulamaya **Sağ Tık → Aç → Aç** de (veya Terminal'de \`xattr -cr "/Applications/LyricSync Studio.app"\` çalıştır).
+
+          ---
+
+          ### Neler Dahil?
+          - YouTube + Spotify senkron şarkı sözü dikte oyunu (Yaz, 4 Şık, Karaoke; Rahat & Arcade)
+          - Anlık sözlük, insan/nöral telaffuz sesi (Cambridge + Free Dictionary + Google Neural TTS) ve bağlama duyarlı görsel arama
+          - Görselli kelime kartları, 5 kutulu Aralıklı Tekrar (SRS) ve akıllı Türkçe anlam Quiz oyunu
+          - İsteğe bağlı Spotify çalma listesi senkronu ve çoklu AI sağlayıcı desteği (Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, Mistral, Ollama)
+          - Tüm verilerin yalnızca kendi bilgisayarında saklanır (güncellemelerde kelime kartların ve ayarların korunur).
+          EOF
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "LyricSync Studio $TAG" --notes-file release-notes.md --latest
+          else
+            gh release create "$TAG" \
+              --target "${{ github.sha }}" \
+              --title "LyricSync Studio $TAG" \
+              --notes-file release-notes.md \
+              --latest
+          fi
+
+  build-windows:
+    name: Build & Publish Windows Installer (.exe)
+    needs: prepare-release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,15 +115,6 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
-
-      - name: Resolve version
-        id: meta
-        shell: pwsh
-        run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          $ver = $tag.TrimStart("v")
-          echo "tag=$tag" >> $env:GITHUB_OUTPUT
-          echo "version=$ver" >> $env:GITHUB_OUTPUT
 
       - name: Install build dependencies
         shell: pwsh
@@ -75,7 +136,7 @@ jobs:
       - name: Build Windows app and installer
         shell: pwsh
         run: |
-          powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1 -Version "${{ steps.meta.outputs.version }}" -PythonExe "python"
+          powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1 -Version "${{ needs.prepare-release.outputs.version }}" -PythonExe "python"
 
       - name: Smoke-test standalone Windows executable
         shell: pwsh
@@ -122,25 +183,18 @@ jobs:
             }
           }
 
-      - name: Upload Windows installer artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-installer
-          path: dist/release/LyricSync-Studio-Setup-v*-Windows.exe
-          if-no-files-found: error
+      - name: Upload Windows installer to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $asset = Get-ChildItem "dist/release/LyricSync-Studio-Setup-v*-Windows.exe" | Select-Object -First 1
+          gh release upload "${{ needs.prepare-release.outputs.tag }}" $asset.FullName --clobber
 
-  build-macos:
-    name: Build macOS DMG (${{ matrix.arch }})
-    needs: test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            arch: AppleSilicon
-          - os: macos-15-intel
-            arch: Intel
-    runs-on: ${{ matrix.os }}
+  build-macos-intel:
+    name: Build & Publish macOS DMG (Intel)
+    needs: prepare-release
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -149,17 +203,6 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Resolve version
-        id: meta
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
-          else
-            TAG="${{ github.ref_name }}"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-
       - name: Install build dependencies
         run: |
           python3 -m pip install --upgrade pip
@@ -167,11 +210,11 @@ jobs:
 
       - name: Build macOS .app and .dmg
         run: |
-          bash packaging/build_macos.sh "${{ steps.meta.outputs.version }}" "${{ matrix.arch }}"
+          bash packaging/build_macos.sh "${{ needs.prepare-release.outputs.version }}" "Intel"
 
       - name: Smoke-test standalone macOS .app
         run: |
-          DATA_DIR="$RUNNER_TEMP/lyricsync-smoke-mac"
+          DATA_DIR="$RUNNER_TEMP/lyricsync-smoke-mac-intel"
           mkdir -p "$DATA_DIR"
           LYRICSYNC_DATA_DIR="$DATA_DIR" "dist/LyricSync Studio.app/Contents/MacOS/LyricSync Studio" --no-browser --port 18889 &
           APP_PID=$!
@@ -196,87 +239,67 @@ jobs:
           curl -fsS "http://localhost:18889/" | grep -q "LyricSync"
           curl -fsS "http://localhost:18889/api/exercises" | grep -q '"exercises"'
           test -f "$DATA_DIR/app.db"
-          echo "macOS (${{ matrix.arch }}) smoke test passed!"
+          echo "macOS (Intel) smoke test passed!"
 
-      - name: Upload macOS DMG artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-dmg-${{ matrix.arch }}
-          path: dist/release/LyricSync-Studio-v*-macOS-*.dmg
-          if-no-files-found: error
-
-  publish-release:
-    name: Publish GitHub Release
-    needs: [build-windows, build-macos]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Resolve release metadata
-        id: meta
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
-          else
-            TAG="${{ github.ref_name }}"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Download built installers
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: Generate SHA256 checksums
-        working-directory: release-assets
-        run: |
-          sha256sum LyricSync-Studio-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: Write release notes
-        run: |
-          VER="${{ steps.meta.outputs.version }}"
-          cat <<EOF > release-notes.md
-          ## Tek Tıkla Kurulum — Python veya Git Gerekmez!
-
-          Aşağıdaki **Assets** bölümünden işletim sistemine uygun kurulum dosyasını indir ve aç:
-
-          ### Windows (10 / 11 — 64-bit)
-          1. **\`LyricSync-Studio-Setup-v${VER}-Windows.exe\`** dosyasına tıkla ve indir.
-          2. İnen dosyaya çift tıkla → **İleri → Kur → Bitti**.
-          3. Masaüstü ve Başlat Menüsü kısayolu otomatik eklenir ve **LyricSync Studio** hemen açılır!
-          > **Not (Windows SmartScreen):** Uygulama açık kaynaklı olduğu ve ücretli dijital imza sertifikası bulunmadığı için ilk çalıştırmada *"Windows kişisel bilgisayarınızı korudu"* uyarısı çıkabilir. **Ek bilgi → Yine de çalıştır** diyerek güvenle kurabilirsin.
-
-          ### macOS
-          - **Apple Silicon (M1 / M2 / M3 / M4):** **\`LyricSync-Studio-v${VER}-macOS-AppleSilicon.dmg\`** dosyasını indir.
-          - **Intel Mac:** **\`LyricSync-Studio-v${VER}-macOS-Intel.dmg\`** dosyasını indir.
-          - İnen \`.dmg\` dosyasını aç ve **LyricSync Studio** simgesini **Applications** klasörüne sürükle.
-          > **Not (macOS Gatekeeper):** İlk açılışta *"geliştirici doğrulanamadı"* uyarısı çıkarsa uygulamaya **Sağ Tık → Aç → Aç** de (veya Terminal'de \`xattr -cr "/Applications/LyricSync Studio.app"\` çalıştır).
-
-          ---
-
-          ### Neler Dahil?
-          - YouTube + Spotify senkron şarkı sözü dikte oyunu (Yaz, 4 Şık, Karaoke; Rahat & Arcade)
-          - Anlık sözlük, insan/nöral telaffuz sesi (Cambridge + Free Dictionary + Google Neural TTS) ve bağlama duyarlı görsel arama
-          - Görselli kelime kartları, 5 kutulu Aralıklı Tekrar (SRS) ve akıllı Türkçe anlam Quiz oyunu
-          - İsteğe bağlı Spotify çalma listesi senkronu ve çoklu AI sağlayıcı desteği (Gemini, OpenAI, Claude, OpenRouter, Groq, DeepSeek, xAI, Mistral, Ollama)
-          - Tüm verilerin yalnızca kendi bilgisayarında saklanır (güncellemelerde kelime kartların ve ayarların korunur).
-          EOF
-
-      - name: Create or update GitHub Release
+      - name: Upload macOS Intel DMG to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --title "LyricSync Studio $TAG" --notes-file release-notes.md --latest
-          else
-            gh release create "$TAG" release-assets/* \
-              --target "${{ github.sha }}" \
-              --title "LyricSync Studio $TAG" \
-              --notes-file release-notes.md \
-              --latest
+          gh release upload "${{ needs.prepare-release.outputs.tag }}" dist/release/LyricSync-Studio-v*-macOS-Intel.dmg --clobber
+
+  build-macos-arm64:
+    name: Build & Publish macOS DMG (AppleSilicon)
+    needs: prepare-release
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install build dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r packaging/requirements-build.txt
+
+      - name: Build macOS .app and .dmg
+        run: |
+          bash packaging/build_macos.sh "${{ needs.prepare-release.outputs.version }}" "AppleSilicon"
+
+      - name: Smoke-test standalone macOS .app
+        run: |
+          DATA_DIR="$RUNNER_TEMP/lyricsync-smoke-mac-arm64"
+          mkdir -p "$DATA_DIR"
+          LYRICSYNC_DATA_DIR="$DATA_DIR" "dist/LyricSync Studio.app/Contents/MacOS/LyricSync Studio" --no-browser --port 18890 &
+          APP_PID=$!
+          trap 'kill "$APP_PID" 2>/dev/null || true' EXIT
+
+          READY=0
+          for i in $(seq 1 40); do
+            sleep 0.5
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "ERROR: macOS app exited prematurely" >&2
+              exit 1
+            fi
+            if curl -fsS "http://127.0.0.1:18890/api/health" | grep -q '"ok":true'; then
+              READY=1
+              break
+            fi
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "ERROR: macOS app did not become healthy within 20s" >&2
+            exit 1
           fi
+          curl -fsS "http://localhost:18890/" | grep -q "LyricSync"
+          curl -fsS "http://localhost:18890/api/exercises" | grep -q '"exercises"'
+          test -f "$DATA_DIR/app.db"
+          echo "macOS (AppleSilicon) smoke test passed!"
+
+      - name: Upload macOS AppleSilicon DMG to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ needs.prepare-release.outputs.tag }}" dist/release/LyricSync-Studio-v*-macOS-AppleSilicon.dmg --clobber
